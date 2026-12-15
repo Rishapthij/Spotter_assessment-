@@ -1,122 +1,122 @@
-import { useState } from 'react'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import heroImg from './assets/hero.png'
-import './App.css'
+import { useCallback, useRef, useState } from 'react'
+import { Truck } from 'lucide-react'
+import { analyzeRoutes } from './api/client'
+import ForecastSlider from './components/ForecastSlider'
+import RouteMap from './components/RouteMap'
+import RouteSummaryPanel from './components/RouteSummaryPanel'
+import TripPlannerForm from './components/TripPlannerForm'
 
-function App() {
-  const [count, setCount] = useState(0)
+export default function App() {
+  const [analysis, setAnalysis] = useState(null)
+  const [selectedRouteId, setSelectedRouteId] = useState(null)
+  const [hourOffset, setHourOffset] = useState(0)
+  const [layerMode, setLayerMode] = useState('risk')
+  const [heatmapVisible, setHeatmapVisible] = useState(true)
+  const [isLoading, setIsLoading] = useState(false)
+  const [errorMessage, setErrorMessage] = useState(null)
+  const [focusedCheckpoint, setFocusedCheckpoint] = useState(null)
+  const abortRef = useRef(null)
+
+  const handleAnalyze = useCallback(async (payload) => {
+    if (abortRef.current) abortRef.current.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    setIsLoading(true)
+    setErrorMessage(null)
+
+    try {
+      const data = await analyzeRoutes(payload, controller.signal)
+      setAnalysis(data)
+      setHourOffset(0)
+      setFocusedCheckpoint(null)
+      const defaultSelected =
+        data.recommendation?.recommended_route_id || data.routes?.[0]?.route_id || null
+      setSelectedRouteId(defaultSelected)
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        setErrorMessage(err.message || 'Unable to analyze routes.')
+      }
+    } finally {
+      setIsLoading(false)
+    }
+  }, [])
+
+  const handleSelectRoute = useCallback((routeId) => {
+    setSelectedRouteId(routeId)
+    setFocusedCheckpoint(null)
+  }, [])
+
+  const handleFocusCheckpoint = useCallback((routeId, checkpointIndex) => {
+    setSelectedRouteId(routeId)
+    setFocusedCheckpoint({ routeId, index: checkpointIndex, nonce: Date.now() })
+  }, [])
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row">
+      {/* Left Sidebar */}
+      <aside className="custom-scrollbar flex w-full shrink-0 flex-col gap-4 overflow-y-auto border-b border-slate-800 bg-slate-950 p-4 lg:h-full lg:w-[410px] lg:border-b-0 lg:border-r">
+        <header className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/30">
+              <Truck className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-sm font-bold tracking-tight text-slate-100">
+                Spotter Weather Truck Router
+              </h1>
+              <p className="text-[11px] text-slate-400">
+                Multi-route corridor · ETA weather risk · 48h heatmap
+              </p>
+            </div>
+          </div>
+        </header>
 
-      <div className="ticks"></div>
+        <TripPlannerForm
+          onSubmit={handleAnalyze}
+          isLoading={isLoading}
+          errorMessage={errorMessage}
+        />
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
+        <div className="border-t border-slate-800 pt-3">
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Route Comparison
+          </h2>
+          <RouteSummaryPanel
+            analysis={analysis}
+            selectedRouteId={selectedRouteId}
+            onSelectRoute={handleSelectRoute}
+            onFocusCheckpoint={handleFocusCheckpoint}
+          />
         </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+      </aside>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+      {/* Main Map Viewport */}
+      <main className="relative flex-1 bg-slate-900">
+        <RouteMap
+          analysis={analysis}
+          selectedRouteId={selectedRouteId}
+          onSelectRoute={handleSelectRoute}
+          focusedCheckpoint={focusedCheckpoint}
+          hourOffset={hourOffset}
+          layerMode={layerMode}
+          heatmapVisible={heatmapVisible}
+        />
+
+        {analysis?.heatmap && (
+          <div className="pointer-events-none absolute inset-x-4 bottom-4 z-20 mx-auto max-w-3xl">
+            <ForecastSlider
+              heatmap={analysis.heatmap}
+              hourOffset={hourOffset}
+              onHourChange={setHourOffset}
+              layerMode={layerMode}
+              onLayerModeChange={setLayerMode}
+              heatmapVisible={heatmapVisible}
+              onToggleHeatmap={() => setHeatmapVisible((v) => !v)}
+            />
+          </div>
+        )}
+      </main>
+    </div>
   )
 }
-
-export default App

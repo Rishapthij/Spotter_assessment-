@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: spotter-weather-truck-router
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health/
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        value: "*"
+      - key: TRUCK_TARE_WEIGHT_LB
+        value: "35000"
+      - key: MIN_WEATHER_COVERAGE_PCT
+        value: "80.0"

@@ -25,3 +25,6 @@ dist-ssr
 
 *.env
 .venv
+db.sqlite3
+.django_cache/
+staticfiles/
