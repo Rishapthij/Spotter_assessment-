@@ -1,81 +1,72 @@
-"""Tests for Valhalla route decoding/validation, heatmap frames, and Django API validation."""
+"""Tests for OSRM route decoding/deduplication/fallback, heatmap frames, and Django API validation."""
 
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from django.core.cache import cache
 from django.test import Client
 
+from routing.exceptions import ValidationError
 from routing.services.geocoding import LocationResult
-from routing.services.router import fetch_truck_routes
+from routing.services.routing import METERS_PER_MILE, fetch_routes
 
 
-def _encode_polyline6(coords: list[tuple[float, float]]) -> str:
-    out = []
-    prev_lat = 0
-    prev_lon = 0
-    for lat, lon in coords:
-        ilat = round(lat * 1e6)
-        ilon = round(lon * 1e6)
-        for delta in (ilat - prev_lat, ilon - prev_lon):
-            v = ~(delta << 1) if delta < 0 else (delta << 1)
-            while v >= 0x20:
-                out.append(chr((0x20 | (v & 0x1F)) + 63))
-                v >>= 5
-            out.append(chr(v + 63))
-        prev_lat = ilat
-        prev_lon = ilon
-    return "".join(out)
-
-
-def _mock_valhalla_trip(coords, miles, seconds, street="I-80"):
+def _mock_osrm_route(coords_lat_lon, miles, seconds, street="I-80"):
+    total_meters = miles * METERS_PER_MILE
+    n_edges = len(coords_lat_lon) - 1
+    edge_dist = [total_meters / n_edges] * n_edges
+    edge_dur = [seconds / n_edges] * n_edges
     return {
-        "summary": {"length": miles, "time": seconds},
+        "distance": total_meters,
+        "duration": seconds,
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [[lon, lat] for lat, lon in coords_lat_lon],
+        },
         "legs": [
             {
-                "shape": _encode_polyline6(coords),
-                "summary": {"length": miles, "time": seconds},
-                "maneuvers": [
-                    {
-                        "begin_shape_index": 0,
-                        "end_shape_index": len(coords) - 1,
-                        "length": miles,
-                        "time": seconds,
-                        "street_names": [street],
-                    }
-                ],
+                "summary": street,
+                "annotation": {
+                    "distance": edge_dist,
+                    "duration": edge_dur,
+                },
             }
         ],
     }
 
 
-def test_valhalla_gvw_uses_configurable_tare_and_handles_fewer_than_3_routes(settings):
-    settings.TRUCK_TARE_WEIGHT_LB = 35_000.0
+def test_osrm_deduplication_and_waypoint_fallback():
+    cache.clear()
     origin = LocationResult(lat=41.88, lon=-87.63, display_name="Chicago, IL")
     dest = LocationResult(lat=41.59, lon=-93.62, display_name="Des Moines, IA")
 
-    trip1 = _mock_valhalla_trip([(41.88, -87.63), (41.70, -90.50), (41.59, -93.62)], 330.0, 18000.0, "I-80")
-    # Near-duplicate alternate should be deduplicated, leaving 1 route + graceful notice
-    trip_dup = _mock_valhalla_trip([(41.88, -87.63), (41.70, -90.50), (41.59, -93.62)], 330.0, 18000.0, "I-80")
+    route_primary = _mock_osrm_route([(41.88, -87.63), (41.70, -90.50), (41.59, -93.62)], 330.0, 18000.0, "I-80")
+    route_dup = _mock_osrm_route([(41.88, -87.63), (41.70, -90.50), (41.59, -93.62)], 330.0, 18000.0, "I-80")
+    route_north = _mock_osrm_route([(41.88, -87.63), (42.80, -90.50), (41.59, -93.62)], 355.0, 19800.0, "US-20")
+    route_south = _mock_osrm_route([(41.88, -87.63), (40.40, -90.50), (41.59, -93.62)], 365.0, 20400.0, "I-74")
 
-    captured_body = {}
+    call_count = 0
 
-    def fake_request(method, url, *, json_body=None, **kwargs):
-        captured_body.update(json_body or {})
-        return 200, {"trip": trip1, "alternates": [{"trip": trip_dup}]}
+    def fake_request(method, url, *, params=None, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return 200, {"code": "Ok", "routes": [route_primary, route_dup]}
+        if call_count == 2:
+            return 200, {"code": "Ok", "routes": [route_north]}
+        return 200, {"code": "Ok", "routes": [route_south]}
 
-    with patch("routing.services.router.request_json", side_effect=fake_request):
-        res = fetch_truck_routes(origin, dest, load_weight_lb=42_000.0)
+    with patch("routing.services.routing.request_json", side_effect=fake_request):
+        res = fetch_routes(origin, dest)
 
-    assert res.is_truck_aware is True
-    assert res.tare_weight_lb == 35_000.0
-    assert res.gross_weight_lb == 77_000.0
-    assert captured_body["costing"] == "truck"
-    assert captured_body["costing_options"]["truck"]["weight"] == pytest.approx(77_000.0 * 0.00045359237, abs=0.05)
-    assert len(res.routes) == 1
-    assert res.route_notice is not None
-    assert "Only 1 genuinely distinct truck-legal route was returned" in res.route_notice
+    assert res.is_truck_aware is False
+    assert len(res.routes) == 3
+    assert res.routes[0].name.startswith("Route A")
+    assert res.routes[1].name.startswith("Route B")
+    assert res.routes[2].name.startswith("Route C")
+    assert "OSRM driving geometry" in res.route_notice
 
 
 def test_api_validation_errors():
@@ -112,18 +103,36 @@ def test_api_validation_errors():
     )
     assert r3.status_code == 400
 
-    # Naive departure datetime without timezone
+    # Invalid departure datetime format
     r4 = client.post(
         "/api/routes/analyze/",
         data=json.dumps(
-            {"origin": "Chicago, IL", "destination": "Denver, CO", "departure_time": "2026-12-15T12:00:00", "load_weight": 35000, "interval_miles": 25}
+            {"origin": "Chicago, IL", "destination": "Denver, CO", "departure_time": "not-a-date", "load_weight": 35000, "interval_miles": 25}
         ),
         content_type="application/json",
     )
     assert r4.status_code == 400
 
+    # Naive departure datetime when origin timezone is unavailable
+    with patch(
+        "routing.views.geocode_location",
+        side_effect=[
+            LocationResult(lat=41.88, lon=-87.63, display_name="Chicago, IL", timezone_name=None),
+            LocationResult(lat=39.74, lon=-104.99, display_name="Denver, CO", timezone_name=None),
+        ],
+    ):
+        r5 = client.post(
+            "/api/routes/analyze/",
+            data=json.dumps(
+                {"origin": "Chicago, IL", "destination": "Denver, CO", "departure_time": "2026-12-15T12:00:00", "load_weight": 35000, "interval_miles": 25}
+            ),
+            content_type="application/json",
+        )
+        assert r5.status_code == 400
+
 
 def test_api_analyze_end_to_end_mocked():
+    cache.clear()
     client = Client()
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     dep = now + timedelta(hours=1)
@@ -150,17 +159,24 @@ def test_api_analyze_end_to_end_mocked():
         },
     }
 
-    trip_a = _mock_valhalla_trip([(41.88, -87.63), (41.70, -90.0), (41.59, -93.62)], 300.0, 18000.0, "I-80")
-    trip_b = _mock_valhalla_trip([(41.88, -87.63), (42.50, -90.5), (41.59, -93.62)], 320.0, 19500.0, "I-88")
+    route_a = _mock_osrm_route([(41.88, -87.63), (41.70, -90.0), (41.59, -93.62)], 300.0, 18000.0, "I-80")
+    route_b = _mock_osrm_route([(41.88, -87.63), (42.60, -90.5), (41.59, -93.62)], 320.0, 19500.0, "I-88")
+    route_c = _mock_osrm_route([(41.88, -87.63), (40.50, -90.5), (41.59, -93.62)], 340.0, 21000.0, "I-74")
 
     def fake_geocode(val, field_name="location"):
         if "Chicago" in str(val):
             return LocationResult(lat=41.88, lon=-87.63, display_name="Chicago, IL")
         return LocationResult(lat=41.59, lon=-93.62, display_name="Des Moines, IA")
 
+    osrm_calls = 0
+
     def fake_request_json(method, url, **kwargs):
-        if "/route" in url:
-            return 200, {"trip": trip_a, "alternates": [{"trip": trip_b}]}
+        nonlocal osrm_calls
+        if "/route/v1/" in url:
+            osrm_calls += 1
+            if osrm_calls == 1:
+                return 200, {"code": "Ok", "routes": [route_a, route_b]}
+            return 200, {"code": "Ok", "routes": [route_c]}
         if "open-meteo" in url:
             lats = str(kwargs["params"]["latitude"]).split(",")
             return 200, (wx_payload_calm if len(lats) == 1 else [wx_payload_calm] * len(lats))
@@ -168,7 +184,7 @@ def test_api_analyze_end_to_end_mocked():
 
     with (
         patch("routing.views.geocode_location", side_effect=fake_geocode),
-        patch("routing.services.router.request_json", side_effect=fake_request_json),
+        patch("routing.services.routing.request_json", side_effect=fake_request_json),
         patch("routing.services.weather.request_json", side_effect=fake_request_json),
     ):
         resp = client.post(
@@ -187,8 +203,8 @@ def test_api_analyze_end_to_end_mocked():
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["is_truck_aware"] is True
-    assert len(body["routes"]) == 2
+    assert body["is_truck_aware"] is False
+    assert len(body["routes"]) == 3
     assert body["recommendation"]["has_verified_safe_route"] is True
     assert body["recommendation"]["recommended_route_id"] == body["routes"][0]["route_id"]
     assert len(body["heatmap"]["frames"]) == 49
@@ -203,20 +219,16 @@ def test_health_endpoint():
     assert resp.json()["status"] == "ok"
 
 
-def test_valhalla_distance_limit_error_handled_clearly():
-    from routing.exceptions import ValidationError
-
+def test_osrm_no_route_error_handled_clearly():
+    cache.clear()
     origin = LocationResult(lat=8.0883, lon=77.5385, display_name="Kanniyakumari, India")
     dest = LocationResult(lat=32.7266, lon=74.8570, display_name="Jammu, India")
 
     with patch(
-        "routing.services.router.request_json",
-        return_value=(
-            400,
-            {"error_code": 154, "error": "Path distance exceeds the max distance limit: 1500000 meters"},
-        ),
+        "routing.services.routing.request_json",
+        return_value=(400, {"code": "NoRoute", "message": "Impossible route between points"}),
     ):
         with pytest.raises(ValidationError) as exc_info:
-            fetch_truck_routes(origin, dest, load_weight_lb=4500.0)
-        assert exc_info.value.code == "route_distance_limit_exceeded"
-        assert "1,500 km" in exc_info.value.message
+            fetch_routes(origin, dest)
+        assert exc_info.value.code == "no_route_found"
+        assert "Impossible route" in exc_info.value.message

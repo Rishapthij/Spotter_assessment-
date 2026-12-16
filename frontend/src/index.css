@@ -1,31 +1,217 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  --surface-base: #080f1c;
+  --glass-bg: rgba(15, 23, 42, 0.66);
+  --glass-bg-fallback: rgba(15, 23, 42, 0.9);
+  --glass-dark-bg: rgba(15, 23, 42, 0.74);
+  --glass-dark-bg-fallback: rgba(8, 15, 28, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --hud-subsurface: rgba(8, 15, 28, 0.58);
+  --hud-pill-bg: rgba(255, 255, 255, 0.06);
+  --hud-pill-hover: rgba(255, 255, 255, 0.12);
+  --hud-card-bg: rgba(15, 23, 42, 0.52);
+  --hud-card-active: rgba(15, 23, 42, 0.8);
+  --hud-input-bg: rgba(8, 15, 28, 0.75);
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --accent-primary: #38BDF8;
+  --accent-secondary: #A5F3FC;
+  --accent-contrast: #080f1c;
+  --text-safe: #10B981;
+  --text-warn: #FBBF24;
+  --text-high: #F97316;
+  --text-purple: #C084FC;
+  --slider-track-rest: rgba(255, 255, 255, 0.16);
+}
+
+.theme-light {
+  --surface-base: #e2e8f0;
+  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-bg-fallback: rgba(255, 255, 255, 0.95);
+  --glass-dark-bg: rgba(248, 250, 252, 0.86);
+  --glass-dark-bg-fallback: rgba(248, 250, 252, 0.96);
+  --glass-border: rgba(15, 23, 42, 0.14);
+  --hud-subsurface: rgba(241, 245, 249, 0.85);
+  --hud-pill-bg: rgba(15, 23, 42, 0.06);
+  --hud-pill-hover: rgba(15, 23, 42, 0.11);
+  --hud-card-bg: rgba(255, 255, 255, 0.68);
+  --hud-card-active: rgba(255, 255, 255, 0.95);
+  --hud-input-bg: rgba(255, 255, 255, 0.92);
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --accent-primary: #0284C7;
+  --accent-secondary: #0369A1;
+  --accent-contrast: #FFFFFF;
+  --text-safe: #047857;
+  --text-warn: #B45309;
+  --text-high: #C2410C;
+  --text-purple: #7E22CE;
+  --slider-track-rest: rgba(15, 23, 42, 0.16);
+}
+
 @layer base {
   html,
   body,
   #root {
     height: 100%;
+    width: 100%;
     margin: 0;
     padding: 0;
+    background-color: var(--surface-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
   }
 }
 
+/* Atmospheric Glass HUD surfaces with graceful fallback when backdrop-filter is unsupported */
+.glass-panel {
+  background-color: var(--glass-bg-fallback);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 12px 32px -10px rgba(2, 6, 23, 0.35);
+}
+
+.glass-panel-dark {
+  background-color: var(--glass-dark-bg-fallback);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 16px 36px -10px rgba(2, 6, 23, 0.42);
+}
+
+@supports (backdrop-filter: blur(14px)) or (-webkit-backdrop-filter: blur(14px)) {
+  .glass-panel {
+    background-color: var(--glass-bg);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+  }
+
+  .glass-panel-dark {
+    background-color: var(--glass-dark-bg);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+}
+
+/* Theme-aware risk badges */
+.risk-badge-low {
+  background-color: rgba(16, 185, 129, 0.18);
+  color: #6EE7B7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.theme-light .risk-badge-low {
+  background-color: rgba(16, 185, 129, 0.15);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.4);
+}
+
+.risk-badge-moderate {
+  background-color: rgba(251, 191, 36, 0.18);
+  color: #FDE68A;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.theme-light .risk-badge-moderate {
+  background-color: rgba(245, 158, 11, 0.16);
+  color: #B45309;
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+.risk-badge-high {
+  background-color: rgba(249, 115, 22, 0.18);
+  color: #FDBA74;
+  border-color: rgba(249, 115, 22, 0.45);
+}
+.theme-light .risk-badge-high {
+  background-color: rgba(249, 115, 22, 0.15);
+  color: #C2410C;
+  border-color: rgba(234, 88, 12, 0.4);
+}
+
+.risk-badge-severe {
+  background-color: rgba(239, 68, 68, 0.18);
+  color: #FCA5A5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.theme-light .risk-badge-severe {
+  background-color: rgba(239, 68, 68, 0.14);
+  color: #B91C1C;
+  border-color: rgba(220, 38, 38, 0.4);
+}
+
+.risk-badge-no-travel {
+  background-color: rgba(192, 132, 252, 0.2);
+  color: #E9D5FF;
+  border-color: rgba(192, 132, 252, 0.5);
+}
+.theme-light .risk-badge-no-travel {
+  background-color: rgba(168, 85, 247, 0.14);
+  color: #7E22CE;
+  border-color: rgba(147, 51, 234, 0.4);
+}
+
+.risk-badge-unavailable {
+  background-color: rgba(148, 163, 184, 0.18);
+  color: #CBD5E1;
+  border-color: rgba(148, 163, 184, 0.4);
+}
+.theme-light .risk-badge-unavailable {
+  background-color: rgba(100, 116, 139, 0.14);
+  color: #475569;
+  border-color: rgba(100, 116, 139, 0.35);
+}
+
 .leaflet-container {
-  background: #0f172a;
-  font-family: inherit;
+  background: var(--surface-base);
+  font-family: var(--font-sans);
+}
+
+/* Muted atmospheric dark map style preserving roads, terrain & geographic labels */
+.leaflet-dark-tiles .leaflet-tile-pane {
+  filter: invert(0.92) hue-rotate(190deg) brightness(0.84) contrast(1.06) saturate(0.55);
 }
 
 .leaflet-heatmap-layer {
   pointer-events: none;
 }
 
+.leaflet-control-attribution {
+  background: var(--glass-dark-bg-fallback) !important;
+  color: var(--text-muted) !important;
+  border-top-left-radius: 0.375rem;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: var(--accent-primary) !important;
+}
+
+.leaflet-tooltip {
+  background: var(--glass-dark-bg-fallback) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--glass-border) !important;
+  border-radius: 0.5rem !important;
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  padding: 4px 8px !important;
+  box-shadow: 0 12px 24px -6px rgba(2, 6, 23, 0.35) !important;
+}
+
+.leaflet-tooltip-top::before {
+  border-top-color: var(--glass-border) !important;
+}
+
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
-  background: #0f172a !important;
-  color: #f1f5f9 !important;
-  border: 1px solid #334155 !important;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5) !important;
+  background: var(--glass-dark-bg-fallback) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: 0 20px 35px -8px rgba(2, 6, 23, 0.45) !important;
 }
 
 .leaflet-popup-content-wrapper {
@@ -38,13 +224,55 @@
 }
 
 .leaflet-popup-close-button {
-  color: #94a3b8 !important;
+  color: var(--text-muted) !important;
   font-size: 16px !important;
   padding: 4px 8px !important;
 }
 
+.leaflet-popup-close-button:hover {
+  color: var(--accent-primary) !important;
+}
+
+/* Forecast timeline slider */
+.atmo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 7px;
+  border-radius: 9999px;
+  outline: none;
+  touch-action: none;
+}
+
+.atmo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.atmo-slider::-webkit-slider-thumb:hover {
+  background: var(--accent-secondary);
+  transform: scale(1.12);
+}
+
+.atmo-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  cursor: pointer;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-track {
@@ -52,6 +280,10 @@
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: rgba(148, 163, 184, 0.4);
   border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-primary);
 }

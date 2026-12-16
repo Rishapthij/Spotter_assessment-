@@ -20,9 +20,9 @@ COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
 
 ENV FRONTEND_DIST_DIR=/app/frontend/dist \
     DJANGO_DEBUG=False \
-    DJANGO_SETTINGS_MODULE=config.settings
+    DJANGO_SETTINGS_MODULE=core.settings
 
 RUN .venv/bin/python src/manage.py collectstatic --noinput
 
 EXPOSE 8000
-CMD [".venv/bin/gunicorn", "--chdir", "src", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "60"]
+CMD [".venv/bin/gunicorn", "--chdir", "src", "core.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--timeout", "60"]

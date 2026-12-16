@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from routing.services.risk import classify_rain, classify_snow, classify_wind, evaluate_checkpoint
-from routing.services.sampling import Checkpoint
+from routing.engine.risk import classify_rain, classify_snow, classify_wind, evaluate_checkpoint
+from routing.services.checkpoints import Checkpoint
 from routing.services.weather import WeatherObservation
 
 

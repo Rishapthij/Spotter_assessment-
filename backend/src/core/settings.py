@@ -80,11 +80,12 @@ DATABASES = {
     }
 }
 
-# Django's built-in LocMemCache
+# Shared filesystem cache across Gunicorn workers (overridable via DJANGO_CACHE_DIR)
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "spotter-routing-cache",
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get("DJANGO_CACHE_DIR", str(BASE_DIR.parent / ".django_cache")),
+        "OPTIONS": {"MAX_ENTRIES": 5000},
     }
 }
 

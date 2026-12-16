@@ -1,4 +1,17 @@
-import { AlertOctagon, AlertTriangle, CheckCircle2, Clock, Info, MapPin, Route } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  AlertOctagon,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Info,
+  MapPin,
+  Route,
+  TrendingUp,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import { RISK_META, formatDuration, formatEta } from '../utils/formatters'
 
 const RISK_PRIORITY = {
@@ -11,13 +24,142 @@ const RISK_PRIORITY = {
 }
 
 const BAR_CATEGORIES = [
-  { key: 'no_travel', label: 'No Travel', className: 'bg-purple-500' },
-  { key: 'severe', label: 'Severe', className: 'bg-red-500' },
-  { key: 'high', label: 'High', className: 'bg-orange-500' },
-  { key: 'moderate', label: 'Moderate', className: 'bg-amber-500' },
-  { key: 'low', label: 'Low', className: 'bg-emerald-500' },
-  { key: 'unavailable', label: 'Unavailable', className: 'bg-slate-500' },
+  { key: 'no_travel', label: 'No Travel', className: 'bg-[#C084FC]' },
+  { key: 'severe', label: 'Severe', className: 'bg-[#EF4444]' },
+  { key: 'high', label: 'High', className: 'bg-[#F97316]' },
+  { key: 'moderate', label: 'Moderate', className: 'bg-[#FBBF24]' },
+  { key: 'low', label: 'Low', className: 'bg-[#10B981]' },
+  { key: 'unavailable', label: 'Unavailable', className: 'bg-[#94A3B8]' },
 ]
+
+function computeRouteTradeoff(route, fastestRoute) {
+  if (!fastestRoute) return null
+  if (route.route_id === fastestRoute.route_id) {
+    const sevHigh = route.risk_miles.severe + route.risk_miles.high
+    if (sevHigh === 0 && route.risk_miles.no_travel === 0) {
+      return 'Fastest corridor · 0.0 mi High/Severe'
+    }
+    return 'Fastest corridor'
+  }
+
+  const dtMin = Math.round((route.total_seconds - fastestRoute.total_seconds) / 60)
+  const timeDelta =
+    dtMin > 0
+      ? `+${formatDuration(dtMin * 60)} vs fastest`
+      : dtMin < 0
+        ? `${formatDuration(Math.abs(dtMin) * 60)} faster`
+        : 'Same travel time'
+
+  const fastRisky = fastestRoute.risk_miles.severe + fastestRoute.risk_miles.high + fastestRoute.risk_miles.no_travel
+  const curRisky = route.risk_miles.severe + route.risk_miles.high + route.risk_miles.no_travel
+  const avoided = fastRisky - curRisky
+
+  if (avoided > 0.5) {
+    return `${timeDelta} · avoids ${avoided.toFixed(1)} mi High+ risk`
+  }
+  if (avoided < -0.5) {
+    return `${timeDelta} · +${Math.abs(avoided).toFixed(1)} mi High+ risk`
+  }
+  return `${timeDelta} · similar hazard exposure`
+}
+
+function buildWeatherZones(route) {
+  const cps = route?.checkpoints || []
+  if (!cps.length) return []
+
+  const zones = []
+  let cur = {
+    risk: cps[0].risk_level,
+    startMile: cps[0].milepost,
+    endMile: cps[0].milepost + (cps[0].segment_miles || 0),
+    maxWind: cps[0].weather?.wind_mph ?? 0,
+    maxRain: cps[0].weather?.rain_in_hr ?? 0,
+    maxSnow: cps[0].weather?.snow_in_hr ?? 0,
+  }
+
+  for (let i = 1; i < cps.length; i += 1) {
+    const cp = cps[i]
+    const nextEnd = cp.milepost + (cp.segment_miles || 0)
+    if (cp.risk_level === cur.risk) {
+      cur.endMile = Math.max(cur.endMile, nextEnd)
+      cur.maxWind = Math.max(cur.maxWind, cp.weather?.wind_mph ?? 0)
+      cur.maxRain = Math.max(cur.maxRain, cp.weather?.rain_in_hr ?? 0)
+      cur.maxSnow = Math.max(cur.maxSnow, cp.weather?.snow_in_hr ?? 0)
+    } else {
+      zones.push(cur)
+      cur = {
+        risk: cp.risk_level,
+        startMile: cp.milepost,
+        endMile: Math.max(cp.milepost, nextEnd),
+        maxWind: cp.weather?.wind_mph ?? 0,
+        maxRain: cp.weather?.rain_in_hr ?? 0,
+        maxSnow: cp.weather?.snow_in_hr ?? 0,
+      }
+    }
+  }
+  zones.push(cur)
+  return zones
+}
+
+function csvEscape(val) {
+  const s = String(val ?? '')
+  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
+}
+
+function downloadRouteCsv(route) {
+  if (!route?.checkpoints?.length) return
+  const headers = [
+    'Checkpoint',
+    'Milepost',
+    'SegmentMiles',
+    'ETA_Local',
+    'ETA_UTC',
+    'RiskLevel',
+    'DominantFactor',
+    'LoadRule',
+    'Wind_mph',
+    'Gusts_mph',
+    'Rain_in_hr',
+    'Snow_in_hr',
+    'Temp_F',
+    'Lat',
+    'Lon',
+  ]
+  const rows = route.checkpoints.map((cp) => {
+    const wx = cp.weather || {}
+    const { local } = formatEta(cp.eta_utc)
+    const label = cp.is_origin ? 'Origin' : cp.is_destination ? 'Destination' : `CP-${cp.index}`
+    return [
+      label,
+      cp.milepost,
+      cp.segment_miles,
+      local,
+      cp.eta_utc,
+      cp.risk_level,
+      cp.dominant_factor || '',
+      cp.load_rule_applied || '',
+      wx.wind_mph ?? '',
+      wx.wind_gusts_mph ?? '',
+      wx.rain_in_hr ?? '',
+      wx.snow_in_hr ?? '',
+      wx.temperature_f ?? '',
+      cp.lat,
+      cp.lon,
+    ]
+      .map(csvEscape)
+      .join(',')
+  })
+  const csv = [headers.join(','), ...rows].join('\r\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${route.route_id || 'route'}-weather-briefing.csv`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
 
 export default function RouteSummaryPanel({
   analysis,
@@ -25,31 +167,84 @@ export default function RouteSummaryPanel({
   onSelectRoute,
   onFocusCheckpoint,
 }) {
+  const [speaking, setSpeaking] = useState(false)
+  const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
+
+  const routes = useMemo(() => analysis?.routes || [], [analysis])
+  const activeRoute = useMemo(
+    () => routes.find((r) => r.route_id === selectedRouteId) || routes[0] || null,
+    [routes, selectedRouteId],
+  )
+  const fastestRoute = useMemo(() => {
+    if (!routes.length) return null
+    return routes.reduce((best, r) => (r.total_seconds < best.total_seconds ? r : best), routes[0])
+  }, [routes])
+
+  const weatherZones = useMemo(() => buildWeatherZones(activeRoute), [activeRoute])
+
+  useEffect(() => {
+    return () => {
+      if (speechSupported) window.speechSynthesis.cancel()
+    }
+  }, [speechSupported, selectedRouteId, analysis])
+
   if (!analysis) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
-        Enter an origin, destination, departure time, and cargo weight to compare up to 3 truck-legal
-        routes with checkpoint ETAs and weather risk analysis.
+      <div className="rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+        Enter an origin, destination, departure time, and cargo weight to compare up to 3 routes
+        with checkpoint ETAs and weather risk analysis.
       </div>
     )
   }
 
   const {
     recommendation,
-    routes,
     route_notice: routeNotice,
     weather_notice: weatherNotice,
     request_params: reqParams,
   } = analysis
 
+  const handleToggleSpeech = () => {
+    if (!speechSupported || !activeRoute) return
+    if (speaking) {
+      window.speechSynthesis.cancel()
+      setSpeaking(false)
+      return
+    }
+    const zoneText = weatherZones
+      .slice(0, 6)
+      .map(
+        (z) =>
+          `Miles ${Math.round(z.startMile)} to ${Math.round(z.endMile)}: ${z.risk}, peak wind ${Math.round(z.maxWind)} miles per hour.`,
+      )
+      .join(' ')
+    const script = `${activeRoute.name}, ${activeRoute.total_miles.toFixed(0)} miles, ${formatDuration(activeRoute.total_seconds)}. ${recommendation.reason} ${zoneText}`
+    const utter = new SpeechSynthesisUtterance(script)
+    utter.rate = 1.02
+    utter.onend = () => setSpeaking(false)
+    utter.onerror = () => setSpeaking(false)
+    window.speechSynthesis.cancel()
+    setSpeaking(true)
+    window.speechSynthesis.speak(utter)
+  }
+
   const bannerStyle =
     recommendation.eligibility_status === 'verified_safe'
-      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+      ? 'risk-badge-low'
       : recommendation.eligibility_status === 'partial_coverage_recommended'
-        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+        ? 'risk-badge-moderate'
         : recommendation.eligibility_status === 'insufficient_weather_coverage'
-          ? 'border-amber-500/50 bg-amber-500/15 text-amber-100'
-          : 'border-purple-500/50 bg-purple-500/15 text-purple-100'
+          ? 'risk-badge-high'
+          : 'risk-badge-no-travel'
+
+  const bannerAccent =
+    recommendation.eligibility_status === 'verified_safe'
+      ? 'text-[var(--text-safe)]'
+      : recommendation.eligibility_status === 'partial_coverage_recommended'
+        ? 'text-[var(--text-warn)]'
+        : recommendation.eligibility_status === 'insufficient_weather_coverage'
+          ? 'text-[var(--text-high)]'
+          : 'text-[var(--text-purple)]'
 
   const BannerIcon =
     recommendation.eligibility_status === 'verified_safe'
@@ -60,10 +255,10 @@ export default function RouteSummaryPanel({
         : AlertOctagon
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <div className={`rounded-xl border p-3 text-xs ${bannerStyle}`}>
         <div className="flex items-start gap-2">
-          <BannerIcon className="mt-0.5 h-4 w-4 shrink-0" />
+          <BannerIcon className={`mt-0.5 h-4 w-4 shrink-0 ${bannerAccent}`} />
           <div className="space-y-1">
             <p className="font-semibold">
               {recommendation.has_verified_safe_route
@@ -74,9 +269,9 @@ export default function RouteSummaryPanel({
                   ? 'INSUFFICIENT WEATHER COVERAGE'
                   : 'NO SAFE ROUTE AVAILABLE'}
             </p>
-            <p className="leading-relaxed opacity-90">{recommendation.reason}</p>
+            <p className="leading-relaxed text-[var(--text-secondary)]">{recommendation.reason}</p>
             {recommendation.warning && (
-              <p className="rounded-md bg-black/25 px-2 py-1 text-[11px] font-medium">
+              <p className="risk-badge-moderate rounded-md border px-2 py-1 text-[11px] font-medium">
                 {recommendation.warning}
               </p>
             )}
@@ -84,41 +279,45 @@ export default function RouteSummaryPanel({
         </div>
       </div>
 
-      {routeNotice && (
-        <div className="flex items-start gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{routeNotice}</span>
-        </div>
-      )}
-
-      {weatherNotice && (
-        <div className="flex items-start gap-2 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-[11px] text-slate-300">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
-          <span>{weatherNotice}</span>
-        </div>
-      )}
-
-      {reqParams && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-[11px] text-slate-400">
-          {Number.isFinite(reqParams.gross_vehicle_weight_lb) &&
-          Number.isFinite(reqParams.assumed_tare_weight_lb) ? (
-            <>
-              Truck routing GVW:{' '}
-              <span className="font-medium text-slate-200">
-                {Math.round(reqParams.gross_vehicle_weight_lb).toLocaleString()} lb
-              </span>{' '}
-              ({Math.round(reqParams.load_weight_lb).toLocaleString()} lb cargo +{' '}
-              {Math.round(reqParams.assumed_tare_weight_lb).toLocaleString()} lb assumed tare).
-            </>
-          ) : (
-            <>
-              Cargo load weight:{' '}
-              <span className="font-medium text-slate-200">
-                {Math.round(reqParams.load_weight_lb).toLocaleString()} lb
-              </span>{' '}
-              · Checkpoint interval:{' '}
-              <span className="font-medium text-slate-200">{reqParams.interval_miles} mi</span>
-            </>
+      {(routeNotice || weatherNotice || reqParams) && (
+        <div className="space-y-1.5 rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
+          {routeNotice && (
+            <div className="flex items-start gap-1.5 text-[var(--text-secondary)]">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+              <span>{routeNotice}</span>
+            </div>
+          )}
+          {weatherNotice && (
+            <div className="flex items-start gap-1.5 text-[#D97706]">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
+              <span>{weatherNotice}</span>
+            </div>
+          )}
+          {reqParams && (
+            <div className="font-mono text-[10px] text-[var(--text-muted)]">
+              {Number.isFinite(reqParams.gross_vehicle_weight_lb) &&
+              Number.isFinite(reqParams.assumed_tare_weight_lb) ? (
+                <>
+                  GVW:{' '}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {Math.round(reqParams.gross_vehicle_weight_lb).toLocaleString()} lb
+                  </span>{' '}
+                  ({Math.round(reqParams.load_weight_lb).toLocaleString()} lb cargo +{' '}
+                  {Math.round(reqParams.assumed_tare_weight_lb).toLocaleString()} lb tare)
+                </>
+              ) : (
+                <>
+                  LOAD:{' '}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {Math.round(reqParams.load_weight_lb).toLocaleString()} LB
+                  </span>{' '}
+                  · INTERVAL:{' '}
+                  <span className="font-semibold text-[var(--accent-primary)]">
+                    {reqParams.interval_miles} MI
+                  </span>
+                </>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -130,6 +329,7 @@ export default function RouteSummaryPanel({
           const totalMiles = Math.max(route.total_miles, 0.01)
           const endpoint = route.endpoint_hazards
           const destMeta = RISK_META[endpoint.destination_risk] || RISK_META.Unavailable
+          const tradeoff = computeRouteTradeoff(route, fastestRoute)
 
           return (
             <button
@@ -138,58 +338,77 @@ export default function RouteSummaryPanel({
               onClick={() => onSelectRoute(route.route_id)}
               className={`w-full rounded-xl border p-3 text-left transition ${
                 isSelected
-                  ? 'border-sky-400 bg-slate-800/90 shadow-lg shadow-sky-950/50'
-                  : 'border-slate-800 bg-slate-900/70 hover:border-slate-700 hover:bg-slate-800/50'
+                  ? 'border-[var(--accent-primary)] bg-[var(--hud-card-active)] shadow-lg ring-1 ring-[var(--accent-primary)]/35'
+                  : route.is_recommended
+                    ? 'border-[var(--accent-primary)]/60 bg-[var(--hud-card-bg)] hover:border-[var(--accent-primary)] hover:bg-[var(--hud-card-active)]'
+                    : 'border-[var(--glass-border)] bg-[var(--hud-card-bg)] hover:border-[var(--text-muted)] hover:bg-[var(--hud-card-active)]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-bold text-slate-100">{route.name}</span>
+                    <span className="text-[13px] font-bold text-[var(--text-primary)]">
+                      {route.name}
+                    </span>
                     {route.is_recommended && (
-                      <span className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      <span className="risk-badge-low inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold">
+                        <CheckCircle2 className="h-3 w-3" />
                         {route.is_fully_verified_weather ? 'Recommended · Verified' : 'Recommended · Partial'}
                       </span>
                     )}
                     {!route.is_no_travel_free && (
-                      <span className="rounded-full border border-purple-400/50 bg-purple-500/25 px-2 py-0.5 text-[10px] font-semibold text-purple-200">
+                      <span className="risk-badge-no-travel rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold">
                         DO NOT TRAVEL
                       </span>
                     )}
                     {route.is_no_travel_free && !route.has_sufficient_coverage && (
-                      <span className="rounded-full border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                      <span className="risk-badge-moderate rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold">
                         LOW COVERAGE
                       </span>
                     )}
                   </div>
+                  {tradeoff && routes.length > 1 && (
+                    <div className="mt-1 flex items-center gap-1 text-[10px] text-[var(--accent-secondary)]">
+                      <TrendingUp className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+                      <span>{tradeoff}</span>
+                    </div>
+                  )}
                 </div>
-                <span className="text-[11px] font-semibold text-slate-400">#{route.rank}</span>
+                <span className="font-mono text-[11px] font-semibold text-[var(--text-muted)]">
+                  #{route.rank}
+                </span>
               </div>
 
-              <div className="mt-2 grid grid-cols-4 gap-1.5 text-[11px]">
-                <div className="rounded-md bg-slate-950/60 px-2 py-1">
-                  <div className="flex items-center gap-1 text-slate-400">
-                    <Route className="h-3 w-3" /> Dist
+              <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-4">
+                <div className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1">
+                  <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                    <Route className="h-3 w-3 text-[var(--accent-primary)]" /> Dist
                   </div>
-                  <div className="font-semibold text-slate-100">{route.total_miles.toFixed(1)} mi</div>
-                </div>
-                <div className="rounded-md bg-slate-950/60 px-2 py-1">
-                  <div className="flex items-center gap-1 text-slate-400">
-                    <Clock className="h-3 w-3" /> Time
+                  <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                    {route.total_miles.toFixed(1)} mi
                   </div>
-                  <div className="font-semibold text-slate-100">{formatDuration(route.total_seconds)}</div>
                 </div>
-                <div className="rounded-md bg-slate-950/60 px-2 py-1">
-                  <div className="text-slate-400">Avg Risk</div>
-                  <div className="font-semibold text-slate-100">
+                <div className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1">
+                  <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                    <Clock className="h-3 w-3 text-[var(--accent-primary)]" /> Time
+                  </div>
+                  <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                    {formatDuration(route.total_seconds)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1">
+                  <div className="text-[10px] text-[var(--text-muted)]">Avg Risk</div>
+                  <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                     {route.average_risk !== null ? route.average_risk.toFixed(2) : 'N/A'}
                   </div>
                 </div>
-                <div className="rounded-md bg-slate-950/60 px-2 py-1">
-                  <div className="text-slate-400">Coverage</div>
+                <div className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1">
+                  <div className="text-[10px] text-[var(--text-muted)]">Coverage</div>
                   <div
-                    className={`font-semibold ${
-                      route.weather_coverage_pct < 100 ? 'text-amber-300' : 'text-emerald-300'
+                    className={`font-mono font-semibold tabular-nums ${
+                      route.weather_coverage_pct < 100
+                        ? 'text-[var(--text-warn)]'
+                        : 'text-[var(--text-safe)]'
                     }`}
                   >
                     {route.weather_coverage_pct.toFixed(0)}%
@@ -198,7 +417,7 @@ export default function RouteSummaryPanel({
               </div>
 
               {/* Stacked proportional risk mileage bar */}
-              <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-950">
+              <div className="mt-2.5 flex h-2 w-full overflow-hidden rounded-full bg-[var(--hud-subsurface)] ring-1 ring-[var(--glass-border)]">
                 {BAR_CATEGORIES.map((cat) => {
                   const miles = rm[cat.key] || 0
                   if (miles <= 0) return null
@@ -215,22 +434,26 @@ export default function RouteSummaryPanel({
               </div>
 
               {/* Mileage breakdown */}
-              <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 text-[10px] text-slate-300">
-                <span>No Travel: {rm.no_travel.toFixed(1)} mi</span>
-                <span>Severe: {rm.severe.toFixed(1)} mi</span>
-                <span>High: {rm.high.toFixed(1)} mi</span>
-                <span>Moderate: {rm.moderate.toFixed(1)} mi</span>
-                <span>Low: {rm.low.toFixed(1)} mi</span>
-                <span className="text-slate-400">Unavail: {rm.unavailable.toFixed(1)} mi</span>
+              <div className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+                <span>No Travel: {rm.no_travel.toFixed(1)}</span>
+                <span>Severe: {rm.severe.toFixed(1)}</span>
+                <span>High: {rm.high.toFixed(1)}</span>
+                <span>Moderate: {rm.moderate.toFixed(1)}</span>
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Low: {rm.low.toFixed(1)}
+                </span>
+                <span className="text-[var(--text-muted)]">Unavail: {rm.unavailable.toFixed(1)}</span>
               </div>
 
               {/* Separate Endpoint Hazards */}
-              <div className="mt-2 flex items-center justify-between rounded-md border border-slate-800/90 bg-slate-950/70 px-2 py-1 text-[10px]">
-                <span className="flex items-center gap-1 text-slate-400">
-                  <MapPin className="h-3 w-3 text-slate-500" />
-                  Dest Endpoint (0.0 seg mi):
+              <div className="mt-2 flex items-center justify-between rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1 text-[11px]">
+                <span className="flex items-center gap-1 text-[var(--text-secondary)]">
+                  <MapPin className="h-3 w-3 text-[var(--text-muted)]" />
+                  Dest Endpoint (<span className="font-mono">0.0 mi</span>):
                 </span>
-                <span className={`rounded border px-1.5 py-0.5 font-semibold ${destMeta.bgClass}`}>
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${destMeta.bgClass}`}
+                >
                   {endpoint.destination_risk}
                 </span>
               </div>
@@ -239,10 +462,71 @@ export default function RouteSummaryPanel({
         })}
       </div>
 
+      {/* Grouped Corridor Weather Legs + Optional Voice Briefing */}
+      {activeRoute && weatherZones.length > 0 && (
+        <div className="rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Corridor Legs · {activeRoute.name.split('(')[0].trim()}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => downloadRouteCsv(activeRoute)}
+                title="Download checkpoint weather briefing CSV"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:text-[var(--text-primary)]"
+              >
+                <Download className="h-3 w-3" />
+                CSV
+              </button>
+              {speechSupported && (
+                <button
+                  type="button"
+                  onClick={handleToggleSpeech}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                    speaking
+                      ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/20 text-[var(--accent-secondary)]'
+                      : 'border-[var(--glass-border)] bg-[var(--hud-pill-bg)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {speaking ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                  {speaking ? 'Stop' : 'Speak'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="space-y-1">
+            {weatherZones.slice(0, 6).map((z, idx) => {
+              const meta = RISK_META[z.risk] || RISK_META.Unavailable
+              return (
+                <div
+                  key={`${z.startMile}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]"
+                >
+                  <span className="flex items-center gap-1.5 font-mono">
+                    <span
+                      className="inline-block h-2 w-2 rounded-full"
+                      style={{ backgroundColor: meta.color }}
+                    />
+                    Mi {Math.round(z.startMile)}–{Math.round(z.endMile)}
+                  </span>
+                  <span className="truncate font-mono text-[var(--text-muted)]">
+                    {z.risk} · {Math.round(z.maxWind)} mph
+                    {z.maxSnow > 0
+                      ? ` · ${z.maxSnow.toFixed(2)} in/hr snow`
+                      : z.maxRain > 0
+                        ? ` · ${z.maxRain.toFixed(2)} in/hr rain`
+                        : ''}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Top Elevated Hazard Checkpoints for Selected Route */}
       {(() => {
-        const activeRoute =
-          routes.find((r) => r.route_id === selectedRouteId) || routes[0]
         if (!activeRoute?.checkpoints?.length) return null
 
         const elevated = activeRoute.checkpoints
@@ -255,21 +539,25 @@ export default function RouteSummaryPanel({
           .slice(0, 6)
 
         return (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+          <div className="rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-3">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Hazard Checkpoints · {activeRoute.name}
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Hazard Checkpoints · {activeRoute.name.split('(')[0].trim()}
               </span>
               {elevated.length === 0 && (
-                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  All Clear
+                <span className="risk-badge-low rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold">
+                  ALL CLEAR
                 </span>
               )}
             </div>
 
             {elevated.length === 0 ? (
-              <p className="text-[11px] text-slate-400">
-                All {activeRoute.checkpoints.length} checkpoints along this route are Low risk.
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                All{' '}
+                <span className="font-mono font-semibold text-[var(--text-primary)]">
+                  {activeRoute.checkpoints.length}
+                </span>{' '}
+                checkpoints along this route are Low risk.
               </p>
             ) : (
               <div className="space-y-1.5">
@@ -290,22 +578,24 @@ export default function RouteSummaryPanel({
                       onClick={() =>
                         onFocusCheckpoint && onFocusCheckpoint(activeRoute.route_id, cp.index)
                       }
-                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/70 px-2.5 py-1.5 text-left text-[11px] transition hover:border-sky-500/60 hover:bg-slate-800/70"
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2.5 py-1.5 text-left text-[11px] transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--hud-pill-hover)]"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                        <div className="flex items-center gap-1.5 font-mono font-semibold text-[var(--text-primary)]">
                           <span>{tag}</span>
-                          <span className="text-slate-500">·</span>
-                          <span className="truncate font-normal text-slate-400">{local}</span>
+                          <span className="text-[var(--text-muted)]">·</span>
+                          <span className="truncate font-normal text-[var(--text-secondary)]">
+                            {local}
+                          </span>
                         </div>
-                        <div className="truncate text-[10px] text-slate-400">
+                        <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
                           {cp.weather_status === 'available'
-                            ? `Wind ${wx.wind_mph?.toFixed(0) ?? '—'} mph · Rain ${wx.rain_in_hr?.toFixed(2) ?? '0.00'} · Snow ${wx.snow_in_hr?.toFixed(2) ?? '0.00'} in/hr`
+                            ? `W ${wx.wind_mph?.toFixed(0) ?? '—'} mph · R ${wx.rain_in_hr?.toFixed(2) ?? '0.00'} · S ${wx.snow_in_hr?.toFixed(2) ?? '0.00'} in/hr`
                             : cp.unavailable_reason || 'Weather unavailable'}
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.bgClass}`}
+                        className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${meta.bgClass}`}
                       >
                         {cp.risk_level}
                       </span>

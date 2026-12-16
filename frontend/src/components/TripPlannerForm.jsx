@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpDown, Calendar, Loader2, MapPin, Navigation, Scale, Truck } from 'lucide-react'
+import {
+  ArrowUpDown,
+  Calendar,
+  CloudLightning,
+  Loader2,
+  MapPin,
+  Navigation,
+  Scale,
+  Truck,
+} from 'lucide-react'
 import { fetchGeocodeSuggestions } from '../api/client'
 import { getDefaultLocalDateTimeInput, localDateTimeInputToIso } from '../utils/formatters'
 
@@ -65,7 +74,7 @@ function LocationAutocompleteInput({
 
   return (
     <div ref={containerRef} className="relative">
-      <label htmlFor={id} className="mb-1 block text-xs font-medium text-slate-300">
+      <label htmlFor={id} className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
         {label}
       </label>
       <div className="relative">
@@ -91,14 +100,14 @@ function LocationAutocompleteInput({
           }}
           placeholder={placeholder}
           autoComplete="off"
-          className="w-full rounded-lg border border-slate-700 bg-slate-900/90 py-2 pl-9 pr-8 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-9 pr-8 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
         />
         {loading && (
-          <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-slate-400" />
+          <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-[var(--accent-primary)]" />
         )}
       </div>
       {open && suggestions.length > 0 && (
-        <ul className="absolute z-30 mt-1 max-h-52 w-full overflow-auto rounded-lg border border-slate-700 bg-slate-900 py-1 shadow-xl">
+        <ul className="glass-panel-dark absolute z-40 mt-1 max-h-52 w-full overflow-auto rounded-xl py-1">
           {suggestions.map((item, idx) => (
             <li key={`${item.lat}-${item.lon}-${idx}`}>
               <button
@@ -109,9 +118,9 @@ function LocationAutocompleteInput({
                   setOpen(false)
                   setSuggestions([])
                 }}
-                className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-[var(--text-primary)] transition hover:bg-[var(--hud-pill-hover)]"
               >
-                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
                 <span>{item.display_name}</span>
               </button>
             </li>
@@ -140,6 +149,24 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
     setOriginText(preset.origin)
     setDestText(preset.destination)
     setLocalError(null)
+  }
+
+  const handleStormDemo = () => {
+    const isoDep = localDateTimeInputToIso(departureLocal) || new Date(Date.now() + 3600000).toISOString()
+    setOriginSelected(null)
+    setDestSelected(null)
+    setOriginText('Denver, CO')
+    setDestText('Salt Lake City, UT')
+    setLoadWeight('45000')
+    setIntervalMiles(25)
+    setLocalError(null)
+    onSubmit({
+      origin: 'Denver, CO',
+      destination: 'Salt Lake City, UT',
+      departure_time: isoDep,
+      load_weight: 45000,
+      interval_miles: 25,
+    })
   }
 
   const handleSwapLocations = () => {
@@ -178,18 +205,28 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
   }
 
   return (
-    <form onSubmit={handleFormSubmit} className="space-y-3.5">
+    <form onSubmit={handleFormSubmit} className="space-y-3">
       <div className="flex flex-wrap gap-1.5">
         {SAMPLE_CORRIDORS.map((preset) => (
           <button
             key={preset.label}
             type="button"
             onClick={() => handlePreset(preset)}
-            className="rounded-md border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:border-sky-500/60 hover:text-sky-300"
+            className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--accent-primary)]/12 hover:text-[var(--text-primary)]"
           >
             {preset.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={handleStormDemo}
+          disabled={isLoading}
+          title="Load and immediately analyze Denver -> Salt Lake City with 45,000 lb cargo"
+          className="risk-badge-moderate inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition hover:opacity-90 disabled:opacity-50"
+        >
+          <CloudLightning className="h-3 w-3" />
+          Storm Demo (45k lb)
+        </button>
       </div>
 
       <div className="space-y-2">
@@ -207,7 +244,7 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
             setOriginText(item.display_name)
             setOriginSelected(item)
           }}
-          iconColor="text-emerald-400"
+          iconColor="text-[#10B981]"
         />
 
         <div className="flex justify-end">
@@ -215,7 +252,7 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
             type="button"
             onClick={handleSwapLocations}
             title="Swap origin and destination"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:border-slate-700 hover:text-sky-300"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:text-[var(--accent-primary)]"
           >
             <ArrowUpDown className="h-3 w-3" />
             Swap
@@ -236,33 +273,39 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
             setDestText(item.display_name)
             setDestSelected(item)
           }}
-          iconColor="text-rose-400"
+          iconColor="text-[#F97316]"
         />
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label htmlFor="departure-input" className="mb-1 block text-xs font-medium text-slate-300">
+          <label
+            htmlFor="departure-input"
+            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+          >
             Departure Date & Time
           </label>
           <div className="relative">
-            <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+            <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
             <input
               id="departure-input"
               type="datetime-local"
               value={departureLocal}
               onChange={(e) => setDepartureLocal(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900/90 py-2 pl-8 pr-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-8 pr-2 font-mono text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
             />
           </div>
         </div>
 
         <div>
-          <label htmlFor="weight-input" className="mb-1 block text-xs font-medium text-slate-300">
+          <label
+            htmlFor="weight-input"
+            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+          >
             Cargo Load Weight (lb)
           </label>
           <div className="relative">
-            <Scale className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+            <Scale className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
             <input
               id="weight-input"
               type="number"
@@ -271,19 +314,25 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
               step="500"
               value={loadWeight}
               onChange={(e) => setLoadWeight(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900/90 py-2 pl-8 pr-2 text-sm text-slate-100 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-8 pr-2 font-mono text-sm text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
             />
           </div>
         </div>
       </div>
 
       {Number.isFinite(numericWeight) && numericWeight > 0 && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[11px] text-slate-300">
-          <div className="flex items-center gap-1.5 font-medium text-slate-200">
-            <Truck className="h-3.5 w-3.5 text-sky-400" />
-            <span>Active Load Rules ({numericWeight.toLocaleString()} lb cargo)</span>
+        <div className="rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+            <Truck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+            <span>
+              Active Load Rules (
+              <span className="font-mono text-[var(--accent-secondary)]">
+                {numericWeight.toLocaleString()} lb
+              </span>
+              )
+            </span>
           </div>
-          <p className="mt-0.5 text-slate-400">
+          <p className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
             {numericWeight > 40000
               ? '35–44 mph wind -> Severe | 45–54 mph -> No Travel | >=55 mph -> No Travel'
               : numericWeight > 30000
@@ -294,19 +343,19 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
       )}
 
       <div>
-        <span className="mb-1 block text-xs font-medium text-slate-300">
+        <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
           Weather Sampling Interval
         </span>
-        <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 p-1">
+        <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-1">
           {[10, 25, 50].map((val) => (
             <button
               key={val}
               type="button"
               onClick={() => setIntervalMiles(val)}
-              className={`rounded-md py-1.5 text-xs font-semibold transition ${
+              className={`rounded-md py-1.5 font-mono text-xs font-semibold transition ${
                 intervalMiles === val
-                  ? 'bg-sky-600 text-white shadow'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  ? 'bg-[var(--accent-primary)] text-[var(--accent-contrast)] shadow-sm'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--hud-pill-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
               Every {val} mi
@@ -316,7 +365,7 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
       </div>
 
       {(localError || errorMessage) && (
-        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+        <div className="risk-badge-severe rounded-lg border px-3 py-2 text-xs">
           {localError || errorMessage}
         </div>
       )}
@@ -324,7 +373,7 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
       <button
         type="submit"
         disabled={isLoading}
-        className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-sky-500/20 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
+        className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-contrast)] shadow-md transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {isLoading ? (
           <>

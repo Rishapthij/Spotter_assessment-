@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from routing.exceptions import ValidationError
-from routing.services.router import RouteVertex, TruckRouteOption
-from routing.services.sampling import sample_checkpoints
+from routing.services.checkpoints import sample_checkpoints
+from routing.services.routing import RouteOption, RouteVertex
 
 
-def _make_two_speed_route(total_miles: float = 105.0) -> TruckRouteOption:
+def _make_two_speed_route(total_miles: float = 105.0) -> RouteOption:
     # First 50 miles slow (3600s = 50 mph); next 55 miles faster (3300s = 60 mph)
     v0 = RouteVertex(lat=40.0, lon=-105.0, cumulative_miles=0.0, cumulative_seconds=0.0)
     v1 = RouteVertex(lat=40.5, lon=-104.0, cumulative_miles=50.0, cumulative_seconds=3600.0)
@@ -19,7 +19,7 @@ def _make_two_speed_route(total_miles: float = 105.0) -> TruckRouteOption:
         cumulative_miles=total_miles,
         cumulative_seconds=3600.0 + ((total_miles - 50.0) / 60.0) * 3600.0,
     )
-    return TruckRouteOption(
+    return RouteOption(
         route_id="r1",
         name="Test Route",
         total_miles=total_miles,
@@ -85,7 +85,7 @@ def test_zero_duration_segment_keeps_non_decreasing_eta():
         RouteVertex(lat=40.1, lon=-100.0, cumulative_miles=10.0, cumulative_seconds=0.0),
         RouteVertex(lat=40.2, lon=-100.0, cumulative_miles=20.0, cumulative_seconds=600.0),
     ]
-    route = TruckRouteOption(
+    route = RouteOption(
         route_id="r", name="R", total_miles=20.0, total_seconds=600.0, vertices=verts
     )
     cps = sample_checkpoints(route, interval_miles=10, departure_dt_utc=dep)

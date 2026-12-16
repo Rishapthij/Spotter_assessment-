@@ -4,14 +4,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from routing.services.risk import (
-    RISK_SCORE,
-    evaluate_checkpoint,
-    recommend_routes,
-    summarize_route_risk,
-)
-from routing.services.router import RouteVertex, TruckRouteOption
-from routing.services.sampling import Checkpoint
+from routing.engine.recommendation import recommend_routes
+from routing.engine.risk import RISK_SCORE, evaluate_checkpoint, summarize_route_risk
+from routing.services.checkpoints import Checkpoint
+from routing.services.routing import RouteOption, RouteVertex
 from routing.services.weather import WeatherObservation
 
 
@@ -36,7 +32,7 @@ def _make_route_with_segments(
             cumulative_seconds=total_seconds,
         ),
     ]
-    route = TruckRouteOption(
+    route = RouteOption(
         route_id=route_id,
         name=name,
         total_miles=total_miles,
