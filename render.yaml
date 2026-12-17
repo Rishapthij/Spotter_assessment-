@@ -1,8 +1,13 @@
+# Single-service Render Blueprint: serves both the built Vite React SPA and Django API
+# from one Docker container on Render.
 services:
   - type: web
     name: spotter-weather-truck-router
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeploy: true
     healthCheckPath: /api/health/
     envVars:
       - key: DJANGO_DEBUG
@@ -11,5 +16,11 @@ services:
         generateValue: true
       - key: DJANGO_ALLOWED_HOSTS
         value: "*"
+      - key: DJANGO_CACHE_DIR
+        value: /tmp/spotter_django_cache
       - key: MIN_WEATHER_COVERAGE_PCT
         value: "80.0"
+      - key: WEATHER_ENABLE_MET_FALLBACK
+        value: "True"
+      - key: API_TIMEOUT_SECONDS
+        value: "15.0"

@@ -11,7 +11,7 @@ urlpatterns = [
 if (settings.FRONTEND_DIST_DIR / "index.html").exists():
     urlpatterns += [
         re_path(
-            r"^(?!api/|static/).*$",
+            r"^(?!api/|static/|assets/).*$",
             TemplateView.as_view(template_name="index.html"),
             name="spa-index",
         )

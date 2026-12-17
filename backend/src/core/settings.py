@@ -65,7 +65,7 @@ TEMPLATES = [
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
-                "django.context_processors.request",
+                "django.template.context_processors.request",
             ],
         },
     },
@@ -101,6 +101,7 @@ STATICFILES_DIRS = (
     if (FRONTEND_DIST_DIR / "assets").exists()
     else []
 )
+WHITENOISE_ROOT = str(FRONTEND_DIST_DIR) if FRONTEND_DIST_DIR.exists() else None
 
 STORAGES = {
     "staticfiles": {
