@@ -5,13 +5,16 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Link2,
   Pause,
   Play,
   ShieldAlert,
   Snowflake,
+  Truck,
+  Unlink,
   Wind,
 } from 'lucide-react'
-import { formatEta } from '../utils/formatters'
+import { formatDuration, formatEta } from '../utils/formatters'
 
 const MODES = [
   {
@@ -79,6 +82,11 @@ export default function ForecastSlider({
   heatmap,
   hourOffset,
   onHourChange,
+  activeRoute,
+  journeySeconds = 0,
+  onJourneySecondsChange,
+  syncTripTime = true,
+  onToggleSyncTripTime,
   layerMode,
   onLayerModeChange,
   heatmapVisible,
@@ -157,7 +165,7 @@ export default function ForecastSlider({
               <span className="text-[var(--accent-primary)]">{local}</span>
             </div>
             <div className="font-mono text-[10px] text-[var(--text-secondary)]">
-              {utc} · Snapshot: {avail}/{total} pts · Pins: Truck ETA
+              {utc} · Weather Snapshot: {avail}/{total} pts
               {avail === 0 && ' (Unavailable)'}
               {avail > 0 && avail < total && ' (Partial)'}
             </div>
@@ -261,6 +269,79 @@ export default function ForecastSlider({
           48h
         </span>
       </div>
+
+      {activeRoute && (
+        <div className="mt-1.5 border-t border-[var(--glass-border)] pt-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <Truck className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
+              <span>
+                Journey Progress:{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {Math.round(
+                    Math.min(100, (journeySeconds / Math.max(activeRoute.total_seconds || 1, 1)) * 100),
+                  )}
+                  %
+                </strong>{' '}
+                ·{' '}
+                {(
+                  (Math.min(journeySeconds, activeRoute.total_seconds || 0) /
+                    Math.max(activeRoute.total_seconds || 1, 1)) *
+                  (activeRoute.total_miles || 0)
+                ).toFixed(0)}{' '}
+                / {(activeRoute.total_miles || 0).toFixed(0)} mi (
+                {formatDuration(Math.min(journeySeconds, activeRoute.total_seconds || 0))} /{' '}
+                {formatDuration(activeRoute.total_seconds || 0)})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleSyncTripTime}
+              title={
+                syncTripTime
+                  ? 'Truck position advances with Forecast Hour (click to scrub truck independently)'
+                  : 'Truck position & Forecast Weather are independent (click to sync to trip-time model)'
+              }
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[9.5px] font-semibold transition ${
+                syncTripTime
+                  ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                  : 'border-[var(--glass-border)] bg-[var(--hud-pill-bg)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {syncTripTime ? <Link2 className="h-3 w-3" /> : <Unlink className="h-3 w-3" />}
+              <span>{syncTripTime ? 'Synced to Forecast' : 'Independent'}</span>
+            </button>
+          </div>
+          <div className="mt-1 flex items-center gap-2.5">
+            <span className="w-7 font-mono text-[10px] font-semibold text-[var(--text-muted)]">0%</span>
+            <input
+              type="range"
+              min="0"
+              max={Math.max(1, Math.round(activeRoute.total_seconds || 1))}
+              step={Math.max(60, Math.round((activeRoute.total_seconds || 3600) / 120))}
+              value={Math.min(journeySeconds, Math.round(activeRoute.total_seconds || 1))}
+              onChange={(e) => onJourneySecondsChange?.(Number(e.target.value))}
+              aria-label="Truck journey progress along route"
+              style={{
+                background: (() => {
+                  const jPct = Math.max(
+                    0,
+                    Math.min(
+                      100,
+                      (journeySeconds / Math.max(activeRoute.total_seconds || 1, 1)) * 100,
+                    ),
+                  )
+                  return `linear-gradient(90deg, #FACC15 ${jPct}%, var(--slider-track-rest) ${jPct}%)`
+                })(),
+              }}
+              className="atmo-slider w-full cursor-pointer"
+            />
+            <span className="w-7 text-right font-mono text-[10px] font-semibold text-[var(--text-muted)]">
+              100%
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

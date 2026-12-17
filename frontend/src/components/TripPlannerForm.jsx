@@ -406,12 +406,21 @@ function DepartureDateTimePicker({ value, onChange }) {
   )
 }
 
-export default function TripPlannerForm({ onSubmit, onLocationPreview, isLoading, errorMessage }) {
+export default function TripPlannerForm({
+  onSubmit,
+  onLocationPreview,
+  departureLocal: controlledDeparture,
+  onDepartureChange,
+  isLoading,
+  errorMessage,
+}) {
   const [originText, setOriginText] = useState('Chicago, IL')
   const [originSelected, setOriginSelected] = useState(null)
   const [destText, setDestText] = useState('Denver, CO')
   const [destSelected, setDestSelected] = useState(null)
-  const [departureLocal, setDepartureLocal] = useState(getDefaultLocalDateTimeInput)
+  const [internalDeparture, setInternalDeparture] = useState(getDefaultLocalDateTimeInput)
+  const departureLocal = controlledDeparture ?? internalDeparture
+  const setDepartureLocal = onDepartureChange ?? setInternalDeparture
   const [loadWeight, setLoadWeight] = useState('35000')
   const [intervalMiles, setIntervalMiles] = useState(25)
   const [localError, setLocalError] = useState(null)
@@ -608,15 +617,42 @@ export default function TripPlannerForm({ onSubmit, onLocationPreview, isLoading
           />
         </div>
         {Number.isFinite(numericWeight) && numericWeight > 0 && (
-          <div className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[var(--text-muted)]">
-            <Truck className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
-            <span className="truncate font-mono">
-              {numericWeight > 40000
-                ? '35–44 mph -> Severe | >=45 mph -> No Travel'
-                : numericWeight > 30000
-                  ? '45–54 mph -> No Travel | >=55 mph -> No Travel'
-                  : 'Standard (>=55 mph wind -> No Travel)'}
-            </span>
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center gap-1.5 text-[10px] font-medium text-[var(--text-secondary)]">
+              <Truck className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+              <span>Wind Load-Rule Tiers</span>
+            </div>
+            <div className="grid grid-cols-1 gap-1 font-mono text-[9.5px]">
+              {[
+                {
+                  active: true,
+                  tier: 'Base (All Loads)',
+                  rule: '>=55 mph -> No Travel',
+                },
+                {
+                  active: numericWeight > 30000,
+                  tier: '>30k lb',
+                  rule: '45–54 mph -> No Travel',
+                },
+                {
+                  active: numericWeight > 40000,
+                  tier: '>40k lb',
+                  rule: '35–44 mph -> Severe',
+                },
+              ].map((item) => (
+                <div
+                  key={item.tier}
+                  className={`flex items-center justify-between rounded px-1.5 py-0.5 transition ${
+                    item.active
+                      ? 'border border-[var(--accent-primary)]/40 bg-[var(--accent-primary)]/12 text-[var(--text-primary)]'
+                      : 'border border-transparent bg-[var(--hud-pill-bg)]/40 text-[var(--text-muted)] opacity-60'
+                  }`}
+                >
+                  <span className="font-semibold">{item.tier}</span>
+                  <span>{item.rule}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

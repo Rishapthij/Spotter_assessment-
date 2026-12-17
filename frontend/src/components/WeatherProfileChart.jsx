@@ -45,9 +45,9 @@ function readMetric(cp, metricId) {
   return wx.snow_in_hr
 }
 
-function interpolateRigMilepost(checkpoints, hourOffset) {
+function interpolateRigMilepost(checkpoints, journeySeconds) {
   if (!checkpoints?.length) return null
-  const targetSec = Math.max(0, hourOffset * 3600)
+  const targetSec = Math.max(0, journeySeconds)
   const last = checkpoints[checkpoints.length - 1]
   if (targetSec <= 0) return 0
   if (targetSec >= last.cumulative_seconds) return last.milepost
@@ -67,6 +67,7 @@ export default function WeatherProfileChart({
   route,
   loadWeightLb,
   hourOffset = 0,
+  journeySeconds,
   hoveredCheckpointIndex,
   onHoverCheckpoint,
   onSelectCheckpoint,
@@ -129,7 +130,8 @@ export default function WeatherProfileChart({
   const activePoint =
     points.find((p) => p.cp.index === hoveredCheckpointIndex) || null
 
-  const rigMilepost = interpolateRigMilepost(checkpoints, hourOffset)
+  const effectiveJourneySec = journeySeconds ?? hourOffset * 3600
+  const rigMilepost = interpolateRigMilepost(checkpoints, effectiveJourneySec)
   const rigX = rigMilepost != null ? padL + (rigMilepost / totalMiles) * plotW : null
 
   const handleSvgPointer = (e) => {

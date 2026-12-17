@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -38,7 +39,7 @@ def health_view(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
         {
             "status": "ok",
-            "service": "spotter-weather-truck-router",
+            "service": "routecast",
             "providers": {
                 "osrm": settings.OSRM_BASE_URL,
                 "open_meteo_geocoding": settings.OPEN_METEO_GEO_BASE_URL,
@@ -119,8 +120,9 @@ def analyze_routes_view(request: HttpRequest) -> JsonResponse:
             (cp.eta_utc for cps in route_checkpoints for cp in cps),
             default=departure_dt_utc,
         )
+        max_shifted_eta = max_cp_eta + timedelta(hours=12)
         heatmap_end_utc = departure_dt_utc + timedelta(hours=48)
-        forecast_days = compute_needed_forecast_days(max(max_cp_eta, heatmap_end_utc))
+        forecast_days = compute_needed_forecast_days(max(max_shifted_eta, heatmap_end_utc))
 
         series_list = fetch_hourly_weather_batch(
             combined_coords,
@@ -139,6 +141,17 @@ def analyze_routes_view(request: HttpRequest) -> JsonResponse:
             summaries.append(summarize_route_risk(route, evaluated))
 
         ordered_routes, recommendation = recommend_routes(summaries)
+
+        departure_window_advisor = _compute_departure_window_advisor(
+            routes=route_result.routes,
+            route_checkpoints=route_checkpoints,
+            coord_to_idx=coord_to_idx,
+            series_list=series_list,
+            load_weight_lb=params.load_weight_lb,
+            departure_dt_utc=departure_dt_utc,
+            baseline_best=ordered_routes[0],
+            baseline_has_safe=bool(recommendation.get("has_verified_safe_route")),
+        )
 
         heatmap_series = [series_list[i] for i in heatmap_indices]
         heatmap = build_corridor_heatmap(
@@ -217,6 +230,7 @@ def analyze_routes_view(request: HttpRequest) -> JsonResponse:
                 "route_notice": route_result.route_notice,
                 "weather_notice": weather_notice,
                 "recommendation": recommendation,
+                "departure_window_advisor": departure_window_advisor,
                 "routes": serialized_routes,
                 "heatmap": heatmap,
             }
@@ -224,3 +238,136 @@ def analyze_routes_view(request: HttpRequest) -> JsonResponse:
 
     except RoutingServiceError as exc:
         return _error_response(exc)
+
+
+def _compute_departure_window_advisor(
+    *,
+    routes: list[Any],
+    route_checkpoints: list[list[Any]],
+    coord_to_idx: dict[tuple[float, float], int],
+    series_list: list[Any],
+    load_weight_lb: float,
+    departure_dt_utc: Any,
+    baseline_best: Any,
+    baseline_has_safe: bool,
+) -> dict[str, Any]:
+    """Evaluate +2h, +4h, +6h, and +12h departure shifts in-memory using prefetched series."""
+    shifts = (2, 4, 6, 12)
+    base_avg = baseline_best.average_risk if baseline_best.average_risk is not None else 999.0
+
+    best_candidate: tuple[tuple[Any, ...], int, Any, bool] | None = None
+
+    for shift_h in shifts:
+        delta = timedelta(hours=shift_h)
+        shifted_summaries = []
+        for route, cps in zip(routes, route_checkpoints):
+            evaluated = []
+            for cp in cps:
+                shifted_eta = cp.eta_utc + delta
+                shifted_cp = replace(cp, eta_utc=shifted_eta, eta_iso=shifted_eta.isoformat())
+                c_idx = coord_to_idx[(round(cp.lat, 4), round(cp.lon, 4))]
+                obs = series_list[c_idx].sample_at(shifted_eta)
+                evaluated.append(evaluate_checkpoint(shifted_cp, obs, load_weight_lb))
+            shifted_summaries.append(summarize_route_risk(route, evaluated))
+
+        shifted_ordered, shifted_rec = recommend_routes(shifted_summaries)
+        cand = shifted_ordered[0]
+        cand_has_safe = bool(shifted_rec.get("has_verified_safe_route"))
+
+        if baseline_best.has_sufficient_coverage and not cand.has_sufficient_coverage:
+            continue
+        if not baseline_best.destination_unavailable and cand.destination_unavailable:
+            continue
+
+        cand_avg = cand.average_risk if cand.average_risk is not None else 999.0
+        unlocks_safe = cand_has_safe and not baseline_has_safe
+        cuts_no_travel = cand.no_travel_miles < baseline_best.no_travel_miles - 0.49
+        same_no_travel = abs(cand.no_travel_miles - baseline_best.no_travel_miles) <= 0.49
+        cuts_severe = same_no_travel and (cand.severe_miles < baseline_best.severe_miles - 0.49)
+        same_severe = same_no_travel and abs(cand.severe_miles - baseline_best.severe_miles) <= 0.49
+        cuts_high = same_severe and (cand.high_miles < baseline_best.high_miles - 0.49)
+        same_high = same_severe and abs(cand.high_miles - baseline_best.high_miles) <= 0.49
+        cuts_avg_risk = same_high and (cand_avg < base_avg - 0.15)
+
+        if not (unlocks_safe or cuts_no_travel or cuts_severe or cuts_high or cuts_avg_risk):
+            continue
+
+        rank_key = (
+            not cand_has_safe,
+            round(cand.no_travel_miles, 1),
+            round(cand.severe_miles, 1),
+            round(cand.high_miles, 1),
+            round(cand_avg, 3),
+            shift_h,
+        )
+        if best_candidate is None or rank_key < best_candidate[0]:
+            best_candidate = (rank_key, shift_h, cand, cand_has_safe)
+
+    if best_candidate is None:
+        return {
+            "has_better_window": False,
+            "checked_shifts_hours": list(shifts),
+            "baseline_eligible": baseline_has_safe,
+            "baseline_no_travel_miles": round(baseline_best.no_travel_miles, 1),
+            "baseline_severe_miles": round(baseline_best.severe_miles, 1),
+            "baseline_high_miles": round(baseline_best.high_miles, 1),
+            "baseline_average_risk": baseline_best.average_risk,
+            "summary": "Current departure is optimal across +2h to +12h full-journey windows.",
+        }
+
+    _, best_shift_h, best_route, best_has_safe = best_candidate
+    suggested_utc = departure_dt_utc + timedelta(hours=best_shift_h)
+    becomes_eligible = best_has_safe and not baseline_has_safe
+    sev_red = round(max(0.0, baseline_best.severe_miles - best_route.severe_miles), 1)
+    high_red = round(max(0.0, baseline_best.high_miles - best_route.high_miles), 1)
+    no_trv_red = round(max(0.0, baseline_best.no_travel_miles - best_route.no_travel_miles), 1)
+
+    if becomes_eligible:
+        short_name = best_route.name.split("(")[0].strip()
+        summary = f"Wait +{best_shift_h}h: clears No Travel hazards ({short_name})"
+    elif no_trv_red >= 0.5:
+        summary = (
+            f"Wait +{best_shift_h}h: cuts No Travel miles "
+            f"{baseline_best.no_travel_miles:.1f} mi -> {best_route.no_travel_miles:.1f} mi"
+        )
+    elif sev_red >= 0.5:
+        summary = (
+            f"Wait +{best_shift_h}h: cuts Severe miles "
+            f"{baseline_best.severe_miles:.1f} mi -> {best_route.severe_miles:.1f} mi"
+        )
+    elif high_red >= 0.5:
+        summary = (
+            f"Wait +{best_shift_h}h: cuts High-risk miles "
+            f"{baseline_best.high_miles:.1f} mi -> {best_route.high_miles:.1f} mi"
+        )
+    else:
+        summary = (
+            f"Wait +{best_shift_h}h: lowers average risk "
+            f"{base_avg:.2f} -> {best_route.average_risk:.2f}"
+        )
+
+    return {
+        "has_better_window": True,
+        "shift_hours": best_shift_h,
+        "suggested_departure_utc": suggested_utc.isoformat(),
+        "recommended_route_id": best_route.route_id,
+        "recommended_route_name": best_route.name,
+        "baseline_eligible": baseline_has_safe,
+        "suggested_eligible": best_has_safe,
+        "becomes_eligible": becomes_eligible,
+        "baseline_no_travel_miles": round(baseline_best.no_travel_miles, 1),
+        "suggested_no_travel_miles": round(best_route.no_travel_miles, 1),
+        "baseline_severe_miles": round(baseline_best.severe_miles, 1),
+        "suggested_severe_miles": round(best_route.severe_miles, 1),
+        "baseline_high_miles": round(baseline_best.high_miles, 1),
+        "suggested_high_miles": round(best_route.high_miles, 1),
+        "hazard_reduction_miles": {
+            "no_travel": no_trv_red,
+            "severe": sev_red,
+            "high": high_red,
+            "total_severe_and_high": round(sev_red + high_red, 1),
+        },
+        "baseline_average_risk": baseline_best.average_risk,
+        "suggested_average_risk": best_route.average_risk,
+        "summary": summary,
+    }

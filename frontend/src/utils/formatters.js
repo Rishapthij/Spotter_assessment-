@@ -246,6 +246,14 @@ export function localDateTimeInputToIso(localStr) {
   return dt.toISOString()
 }
 
+export function isoToLocalDateTimeInput(isoStr) {
+  if (!isoStr) return getDefaultLocalDateTimeInput()
+  const dt = new Date(isoStr)
+  if (Number.isNaN(dt.getTime())) return getDefaultLocalDateTimeInput()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+}
+
 /**
  * Distinct per-corridor color identity so Route A, Route B, and Route C each keep
  * an unmistakable color on the map, legend, and route comparison cards.
@@ -255,10 +263,10 @@ export function getRouteStyleMeta(index = 0, darkMap = true) {
   if (idx === 0) {
     return darkMap
       ? {
-          line: '#22D3EE',
+          line: '#38BDF8',
           glow: '#38BDF8',
-          pillText: '#A5F3FC',
-          pillBorder: 'rgba(34,211,238,0.85)',
+          pillText: '#BAE6FD',
+          pillBorder: 'rgba(56,189,248,0.88)',
         }
       : {
           line: '#0284C7',

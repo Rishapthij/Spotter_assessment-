@@ -187,3 +187,26 @@ def test_weather_coverage_policy_and_partial_coverage_caveat():
     assert rec_partial["is_fully_verified_safe"] is False
     assert rec_partial["eligibility_status"] == "partial_coverage_recommended"
     assert "Partial weather coverage" in rec_partial["warning"]
+
+
+def test_dynamic_recommendation_explanation_bullets_reflect_metrics():
+    fastest_hazard = _make_route_with_segments(
+        "r_fast",
+        "Route A (Fastest)",
+        [(25, "Severe"), (35, "High"), (40, "Low")],
+        total_seconds=3600,
+    )
+    safer_longer = _make_route_with_segments(
+        "r_safe",
+        "Route B (Alt)",
+        [(100, "Low")],
+        total_seconds=3600 + 18 * 60,
+        destination_risk="Low",
+    )
+    _, rec = recommend_routes([fastest_hazard, safer_longer])
+    assert rec["recommended_route_id"] == "r_safe"
+    bullets_text = " ".join(rec["explanation_bullets"])
+    assert "Avoids severe-weather exposure" in bullets_text
+    assert "35.0 fewer miles exposed to high wind" in bullets_text
+    assert "18 minutes longer than the shortest route" in bullets_text
+    assert "Destination weather verified (Low risk at arrival)." in bullets_text

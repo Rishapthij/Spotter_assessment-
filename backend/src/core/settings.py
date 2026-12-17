@@ -144,7 +144,7 @@ WEATHER_ENABLE_MET_FALLBACK = os.environ.get(
 API_TIMEOUT_SECONDS = float(os.environ.get("API_TIMEOUT_SECONDS", "15.0"))
 API_USER_AGENT = os.environ.get(
     "API_USER_AGENT",
-    "SpotterWeatherTruckRouter/1.0 (https://github.com/spotter-assessment)",
+    "RouteCast/1.0 (https://github.com/routecast)",
 )
 
 GEOCODE_CACHE_TTL = int(os.environ.get("GEOCODE_CACHE_TTL", "86400"))

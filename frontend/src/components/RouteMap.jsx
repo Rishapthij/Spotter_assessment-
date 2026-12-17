@@ -119,63 +119,116 @@ function computeBearingDeg(lat1, lon1, lat2, lon2) {
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
 }
 
-function interpolateTruckPosition(route, hourOffset) {
+function interpolateTruckPosition(route, journeySeconds) {
   const cps = route?.checkpoints
   if (!cps?.length) return null
-  const targetSec = Math.max(0, hourOffset * 3600)
+  const targetSec = Math.max(0, Number(journeySeconds) || 0)
   const last = cps[cps.length - 1]
-  const totalSec = Math.max(last.cumulative_seconds || 1, 1)
+  const totalSec = Math.max(route?.total_seconds || last.cumulative_seconds || 1, 1)
+  const totalMiles = Math.max(route?.total_miles || last.milepost || 0, 0)
+  const progressFrac = Math.max(0, Math.min(1, targetSec / totalSec))
+  const arrived = targetSec >= totalSec
 
-  if (targetSec <= 0) {
-    const next = cps[1] || cps[0]
-    return {
-      lat: cps[0].lat,
-      lon: cps[0].lon,
-      milepost: 0,
-      progressPct: 0,
-      windMph: cps[0].weather?.wind_mph ?? null,
-      bearingDeg: computeBearingDeg(cps[0].lat, cps[0].lon, next.lat, next.lon),
-      riskLevel: cps[0].risk_level,
-      arrived: false,
-    }
-  }
-  if (targetSec >= last.cumulative_seconds) {
-    const prev = cps[Math.max(0, cps.length - 2)]
-    return {
-      lat: last.lat,
-      lon: last.lon,
-      milepost: last.milepost,
-      progressPct: 100,
-      windMph: last.weather?.wind_mph ?? null,
-      bearingDeg: computeBearingDeg(prev.lat, prev.lon, last.lat, last.lon),
-      riskLevel: last.risk_level,
-      arrived: true,
-    }
-  }
+  // Sample nearest checkpoint risk, wind & milepost along journey time
+  let milepost = arrived ? last.milepost : 0
+  let windMph = arrived ? (last.weather?.wind_mph ?? null) : (cps[0].weather?.wind_mph ?? null)
+  let riskLevel = arrived ? last.risk_level : cps[0].risk_level
 
-  for (let i = 0; i < cps.length - 1; i += 1) {
-    const a = cps[i]
-    const b = cps[i + 1]
-    if (targetSec <= b.cumulative_seconds) {
-      const span = b.cumulative_seconds - a.cumulative_seconds
-      const t = span > 0 ? Math.max(0, Math.min(1, (targetSec - a.cumulative_seconds) / span)) : 0
-      const wA = a.weather?.wind_mph
-      const wB = b.weather?.wind_mph
-      const windMph =
-        wA != null && wB != null ? wA + (wB - wA) * t : wA ?? wB ?? null
-      return {
-        lat: a.lat + (b.lat - a.lat) * t,
-        lon: a.lon + (b.lon - a.lon) * t,
-        milepost: a.milepost + (b.milepost - a.milepost) * t,
-        progressPct: Math.round((targetSec / totalSec) * 100),
-        windMph,
-        bearingDeg: computeBearingDeg(a.lat, a.lon, b.lat, b.lon),
-        riskLevel: a.risk_level,
-        arrived: false,
+  if (!arrived && targetSec > 0) {
+    for (let i = 0; i < cps.length - 1; i += 1) {
+      const a = cps[i]
+      const b = cps[i + 1]
+      if (targetSec <= b.cumulative_seconds) {
+        const span = b.cumulative_seconds - a.cumulative_seconds
+        const t = span > 0 ? Math.max(0, Math.min(1, (targetSec - a.cumulative_seconds) / span)) : 0
+        milepost = a.milepost + (b.milepost - a.milepost) * t
+        const wA = a.weather?.wind_mph
+        const wB = b.weather?.wind_mph
+        windMph = wA != null && wB != null ? wA + (wB - wA) * t : wA ?? wB ?? null
+        riskLevel = a.risk_level
+        break
       }
     }
   }
-  return null
+
+  // Follow full OSRM route geometry strictly so truck position & heading hug road curves
+  const rawCoords = route.geometry?.coordinates || []
+  if (rawCoords.length >= 2) {
+    const cumDists = [0]
+    let totalGeomDist = 0
+    for (let i = 1; i < rawCoords.length; i += 1) {
+      const [lon1, lat1] = rawCoords[i - 1]
+      const [lon2, lat2] = rawCoords[i]
+      const cosLat = Math.cos(((lat1 + lat2) * 0.5 * Math.PI) / 180)
+      const seg = Math.hypot((lon2 - lon1) * cosLat, lat2 - lat1)
+      totalGeomDist += seg
+      cumDists.push(totalGeomDist)
+    }
+
+    if (totalGeomDist > 0) {
+      if (progressFrac <= 0) {
+        const [lon1, lat1] = rawCoords[0]
+        const [lon2, lat2] = rawCoords[1]
+        return {
+          lat: lat1,
+          lon: lon1,
+          milepost: 0,
+          progressPct: 0,
+          windMph,
+          bearingDeg: computeBearingDeg(lat1, lon1, lat2, lon2),
+          riskLevel,
+          arrived: false,
+        }
+      }
+      if (progressFrac >= 1) {
+        const [lon1, lat1] = rawCoords[rawCoords.length - 2]
+        const [lon2, lat2] = rawCoords[rawCoords.length - 1]
+        return {
+          lat: lat2,
+          lon: lon2,
+          milepost: totalMiles,
+          progressPct: 100,
+          windMph,
+          bearingDeg: computeBearingDeg(lat1, lon1, lat2, lon2),
+          riskLevel,
+          arrived: true,
+        }
+      }
+
+      const targetGeom = totalGeomDist * progressFrac
+      for (let i = 1; i < cumDists.length; i += 1) {
+        if (targetGeom <= cumDists[i]) {
+          const segSpan = cumDists[i] - cumDists[i - 1]
+          const segT = segSpan > 0 ? (targetGeom - cumDists[i - 1]) / segSpan : 0
+          const [lon1, lat1] = rawCoords[i - 1]
+          const [lon2, lat2] = rawCoords[i]
+          return {
+            lat: lat1 + (lat2 - lat1) * segT,
+            lon: lon1 + (lon2 - lon1) * segT,
+            milepost,
+            progressPct: Math.round(progressFrac * 100),
+            windMph,
+            bearingDeg: computeBearingDeg(lat1, lon1, lat2, lon2),
+            riskLevel,
+            arrived: false,
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback to checkpoints if geometry is unavailable
+  const fallbackPt = arrived ? last : cps[0]
+  return {
+    lat: fallbackPt.lat,
+    lon: fallbackPt.lon,
+    milepost,
+    progressPct: Math.round(progressFrac * 100),
+    windMph,
+    bearingDeg: 0,
+    riskLevel,
+    arrived,
+  }
 }
 
 /**
@@ -186,6 +239,7 @@ class CorridorHeatmapLayer extends L.Layer {
     super(options)
     this._points = points
     this._stops = stops
+    this._attenuateLow = Boolean(options.attenuateLow)
     this._canvas = null
     this._offscreen = null
     this._frame = null
@@ -193,9 +247,10 @@ class CorridorHeatmapLayer extends L.Layer {
     this._pixelOrigin = L.point(0, 0)
   }
 
-  setData(points, stops) {
+  setData(points, stops, attenuateLow = false) {
     this._points = points
     if (stops) this._stops = stops
+    this._attenuateLow = Boolean(attenuateLow)
     this._requestRedraw()
     return this
   }
@@ -298,8 +353,8 @@ class CorridorHeatmapLayer extends L.Layer {
     const pA = map.latLngToContainerPoint([c.lat, c.lng])
     const pB = map.latLngToContainerPoint([Math.min(84, c.lat + 1), c.lng])
     const pxPerMile = Math.abs(pB.y - pA.y) / 69.0
-    const radiusPx = Math.max(28, Math.min(86, pxPerMile * 50))
-    const rCells = Math.max(5, Math.ceil(radiusPx / SCALE))
+    const radiusPx = Math.max(46, Math.min(115, pxPerMile * 72))
+    const rCells = Math.max(8, Math.ceil(radiusPx / SCALE))
     const r2 = rCells * rCells
 
     const totalCells = gw * gh
@@ -328,7 +383,7 @@ class CorridorHeatmapLayer extends L.Layer {
           const d2 = dx * dx + dy2
           if (d2 >= r2) continue
           const falloff = 1 - d2 / r2
-          const w = falloff * falloff * falloff
+          const w = falloff * falloff
           const idx = rowOffset + gx
           sumW[idx] += w
           sumVal[idx] += w * val
@@ -343,10 +398,14 @@ class CorridorHeatmapLayer extends L.Layer {
 
     for (let idx = 0; idx < totalCells; idx += 1) {
       const w = sumW[idx]
-      if (w <= 0.02) continue
+      if (w <= 0.025) continue
       const interp = sumVal[idx] / w
       const [r, g, b] = sampleColorRamp(this._stops, interp)
-      const alpha = Math.round(Math.min(1, w * 1.3) * 225)
+      // In Combined Risk mode, keep Low risk whisper-soft while Moderate -> No Travel glow vividly
+      const riskWeight = this._attenuateLow
+        ? 0.28 + 0.72 * Math.min(1, Math.max(0, (interp - 0.16) / 0.3))
+        : 1.0
+      const alpha = Math.round(Math.min(1, w * 0.85) * 205 * riskWeight)
       const p = idx * 4
       data[p] = r
       data[p + 1] = g
@@ -357,6 +416,9 @@ class CorridorHeatmapLayer extends L.Layer {
     offCtx.putImageData(imgData, 0, 0)
     ctx.save()
     ctx.imageSmoothingEnabled = true
+    if ('filter' in ctx) {
+      ctx.filter = 'blur(8px)'
+    }
     ctx.drawImage(offscreen, 0, 0, size.x, size.y)
     ctx.restore()
   }
@@ -870,6 +932,7 @@ export default function RouteMap({
   focusedCheckpoint,
   hoveredCheckpointIndex,
   hourOffset,
+  journeySeconds,
   layerMode,
   heatmapVisible,
   theme = 'dark',
@@ -882,6 +945,7 @@ export default function RouteMap({
 }) {
   const darkMap = theme !== 'light'
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [zoomTier, setZoomTier] = useState('far')
   const [slowScanKey, setSlowScanKey] = useState(null)
   const scanKey = isLoading
     ? `${pendingCorridor?.originLabel || ''}:${pendingCorridor?.destLabel || ''}`
@@ -1035,7 +1099,15 @@ export default function RouteMap({
       resizeObserver.observe(containerRef.current)
     }
 
+    const handleZoomEnd = () => {
+      const z = map.getZoom()
+      const nextTier = z <= 5 ? 'far' : z <= 7 ? 'mid' : 'near'
+      setZoomTier((prev) => (prev === nextTier ? prev : nextTier))
+    }
+    map.on('zoomend', handleZoomEnd)
+
     return () => {
+      map.off('zoomend', handleZoomEnd)
       if (resizeObserver) resizeObserver.disconnect()
       if (routeRevealRafRef.current) {
         cancelAnimationFrame(routeRevealRafRef.current)
@@ -1273,12 +1345,25 @@ export default function RouteMap({
           line.addTo(routesLayer)
         }
 
-        const midPt = coords[Math.floor(coords.length * 0.5)]
+        // Stagger pill placement along each corridor and offset perpendicular to the polyline
+        const staggerFracs = [0.38, 0.56, 0.68]
+        const anchorFrac = staggerFracs[routeIdx % staggerFracs.length]
+        const anchorIdx = Math.max(1, Math.min(coords.length - 2, Math.floor(coords.length * anchorFrac)))
+        const midPt = coords[anchorIdx]
+        const pPrev = map.latLngToContainerPoint(coords[Math.max(0, anchorIdx - 2)])
+        const pNext = map.latLngToContainerPoint(coords[Math.min(coords.length - 1, anchorIdx + 2)])
+        const dx = pNext.x - pPrev.x
+        const dy = pNext.y - pPrev.y
+        const segLen = Math.hypot(dx, dy) || 1
+        const sideSign = routeIdx % 2 === 0 ? -1 : 1
+        const offX = Math.round((-dy / segLen) * 22 * sideSign)
+        const offY = Math.round((dx / segLen) * 22 * sideSign)
+
         const shortName = route.name.split('(')[0].trim()
-        const pillBg = darkMap ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'
+        const pillBg = darkMap ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.94)'
         const pillIcon = L.divIcon({
           className: 'spotter-alt-route-pill',
-          html: `<div style="white-space:nowrap;padding:2px 8px;border-radius:9999px;background:${pillBg};color:${styleMeta.pillText};border:1px solid ${styleMeta.pillBorder};font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;box-shadow:0 4px 12px rgba(2,6,23,0.28);cursor:pointer;">${escapeHtml(shortName)} · ${escapeHtml(formatDuration(route.total_seconds))}</div>`,
+          html: `<div style="transform:translate(calc(-50% + ${offX}px),calc(-50% + ${offY}px));white-space:nowrap;padding:2px 8px;border-radius:9999px;background:${pillBg};backdrop-filter:blur(8px);color:${styleMeta.pillText};border:1px solid ${styleMeta.pillBorder};font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;box-shadow:0 4px 14px rgba(2,6,23,0.4);cursor:pointer;">${escapeHtml(shortName)} · ${escapeHtml(formatDuration(route.total_seconds))}</div>`,
           iconSize: [0, 0],
         })
         L.marker(midPt, { pane: 'endpointsPane', icon: pillIcon })
@@ -1303,9 +1388,9 @@ export default function RouteMap({
 
         selectedUnderLine = L.polyline(initialCoords, {
           pane: 'routesPane',
-          color: darkMap ? '#080f1c' : '#0F172A',
-          weight: 6.8,
-          opacity: 0.9,
+          color: darkMap ? '#050b16' : '#0F172A',
+          weight: 7.2,
+          opacity: 0.94,
         }).addTo(routesLayer)
 
         if (shouldAnimateReveal) {
@@ -1356,12 +1441,15 @@ export default function RouteMap({
 
         const isEndpoint = cp.is_origin || cp.is_destination
         const isLow = cp.risk_level === 'Low'
+        const lowRadius = zoomTier === 'far' ? 2.8 : zoomTier === 'mid' ? 3.4 : 4.0
+        const hazardRadius = zoomTier === 'far' ? 4.6 : zoomTier === 'mid' ? 5.2 : 5.8
+        const lowWeight = zoomTier === 'far' ? 1.2 : 1.5
         const marker = L.circleMarker([cp.lat, cp.lon], {
           pane: 'checkpointsPane',
-          radius: isEndpoint ? 3 : isLow ? 3.8 : 5.6,
+          radius: isEndpoint ? 3 : isLow ? lowRadius : hazardRadius,
           color: darkMap ? '#F8FAFC' : '#0F172A',
-          weight: isEndpoint ? 0 : isLow ? 1.6 : 2,
-          opacity: isEndpoint ? 0 : 0.95,
+          weight: isEndpoint ? 0 : isLow ? lowWeight : 2,
+          opacity: isEndpoint ? 0 : 0.96,
           fillColor: meta.color,
           fillOpacity: isEndpoint ? 0 : 1,
         })
@@ -1466,16 +1554,17 @@ export default function RouteMap({
         routeRevealRafRef.current = null
       }
     }
-  }, [analysis, selectedRoute, onSelectRoute, darkMap])
+  }, [analysis, selectedRoute, onSelectRoute, darkMap, zoomTier])
 
-  // Render heading-aware 18-wheeler rig + risk beacon along the selected route
+  // Render heading-aware 18-wheeler rig along full route geometry using Journey Progress
   useEffect(() => {
     const truckLayer = truckLayerRef.current
     if (!truckLayer) return
     truckLayer.clearLayers()
 
     if (!selectedRoute) return
-    const pos = interpolateTruckPosition(selectedRoute, hourOffset)
+    const effectiveJourneySec = journeySeconds ?? hourOffset * 3600
+    const pos = interpolateTruckPosition(selectedRoute, effectiveJourneySec)
     if (!pos) return
 
     const riskColor = (RISK_META[pos.riskLevel] || RISK_META.Low).color
@@ -1509,9 +1598,10 @@ export default function RouteMap({
     })
 
     const windLabel = pos.windMph != null ? ` · ${Math.round(pos.windMph)} mph wind` : ''
+    const elapsedTag = formatDuration(effectiveJourneySec)
     const label = pos.arrived
       ? `Arrived at Destination (${pos.milepost.toFixed(0)} mi)`
-      : `+${hourOffset}h Rig · Mi ${pos.milepost.toFixed(0)} (${pos.progressPct}%)${windLabel} · ${pos.riskLevel}`
+      : `Rig (${pos.progressPct}% · ${elapsedTag}) · Mi ${pos.milepost.toFixed(0)}${windLabel} · ${pos.riskLevel}`
 
     L.marker([pos.lat, pos.lon], {
       pane: 'truckPane',
@@ -1519,7 +1609,7 @@ export default function RouteMap({
     })
       .bindTooltip(label, { direction: 'top', offset: [0, -14] })
       .addTo(truckLayer)
-  }, [selectedRoute, hourOffset, darkMap])
+  }, [selectedRoute, journeySeconds, hourOffset, darkMap])
 
   // Render synced crosshair reticle when hovering the WeatherProfileChart
   useEffect(() => {
@@ -1570,17 +1660,24 @@ export default function RouteMap({
     const { stops } = themeLayers[layerMode] || themeLayers.risk
 
     const heatmapPane = map.getPane('heatmapPane')
+    const isRiskMode = layerMode === 'risk'
     if (heatmapPane) {
-      heatmapPane.style.opacity =
-        layerMode === 'risk' ? (darkMap ? '0.46' : '0.42') : darkMap ? '0.58' : '0.52'
+      heatmapPane.style.opacity = isRiskMode
+        ? darkMap
+          ? '0.36'
+          : '0.32'
+        : darkMap
+          ? '0.52'
+          : '0.46'
     }
 
     if (!heatLayerRef.current) {
       heatLayerRef.current = new CorridorHeatmapLayer(activeFrameStats.points, stops, {
         pane: 'heatmapPane',
+        attenuateLow: isRiskMode,
       }).addTo(map)
     } else {
-      heatLayerRef.current.setData(activeFrameStats.points, stops)
+      heatLayerRef.current.setData(activeFrameStats.points, stops, isRiskMode)
     }
   }, [analysis, activeFrameStats, layerMode, heatmapVisible, theme, darkMap])
 

@@ -6,7 +6,7 @@ import RouteMap from './components/RouteMap'
 import RouteSummaryPanel from './components/RouteSummaryPanel'
 import TripPlannerForm from './components/TripPlannerForm'
 import WeatherProfileChart from './components/WeatherProfileChart'
-import { formatDuration } from './utils/formatters'
+import { formatDuration, getDefaultLocalDateTimeInput, isoToLocalDateTimeInput } from './utils/formatters'
 
 const KNOWN_CITY_COORDS = {
   'chicago, il': { lat: 41.8781, lon: -87.6298, display_name: 'Chicago, IL' },
@@ -45,6 +45,8 @@ export default function App() {
   const [analysis, setAnalysis] = useState(null)
   const [selectedRouteId, setSelectedRouteId] = useState(null)
   const [hourOffset, setHourOffset] = useState(0)
+  const [syncTripTime, setSyncTripTime] = useState(true)
+  const [manualJourneySeconds, setManualJourneySeconds] = useState(0)
   const [layerMode, setLayerMode] = useState('risk')
   const [heatmapVisible, setHeatmapVisible] = useState(true)
   const [isLoading, setIsLoading] = useState(false)
@@ -55,8 +57,10 @@ export default function App() {
   const [routesExpanded, setRoutesExpanded] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [theme, setTheme] = useState('dark')
+  const [departureLocal, setDepartureLocal] = useState(getDefaultLocalDateTimeInput)
   const [previewLocations, setPreviewLocations] = useState({ origin: null, destination: null })
   const previewLocationsRef = useRef({ origin: null, destination: null })
+  const lastAnalyzePayloadRef = useRef(null)
   const [pendingCorridor, setPendingCorridor] = useState(null)
   const abortRef = useRef(null)
 
@@ -96,6 +100,7 @@ export default function App() {
     const originCoords = resolveImmediateCoords(payload.origin, latestPreview.origin, originLabel)
     const destCoords = resolveImmediateCoords(payload.destination, latestPreview.destination, destLabel)
 
+    lastAnalyzePayloadRef.current = payload
     setIsLoading(true)
     setPendingCorridor({ originLabel, destLabel, originCoords, destCoords })
     setErrorMessage(null)
@@ -140,6 +145,7 @@ export default function App() {
       const data = await analyzeRoutes(payload, controller.signal)
       setAnalysis(data)
       setHourOffset(0)
+      setManualJourneySeconds(0)
       setFocusedCheckpoint(null)
       setHoveredCheckpointIndex(null)
       setTripEditorOpen(false)
@@ -166,6 +172,18 @@ export default function App() {
     setPendingCorridor(null)
   }, [])
 
+  const handleShiftDeparture = useCallback(
+    (suggestedIsoUtc) => {
+      if (!suggestedIsoUtc || !lastAnalyzePayloadRef.current) return
+      setDepartureLocal(isoToLocalDateTimeInput(suggestedIsoUtc))
+      handleAnalyze({
+        ...lastAnalyzePayloadRef.current,
+        departure_time: suggestedIsoUtc,
+      })
+    },
+    [handleAnalyze],
+  )
+
   const handleSelectRoute = useCallback((routeId) => {
     setSelectedRouteId(routeId)
     setFocusedCheckpoint(null)
@@ -181,6 +199,25 @@ export default function App() {
     if (!analysis?.routes?.length) return null
     return analysis.routes.find((r) => r.route_id === selectedRouteId) || analysis.routes[0]
   }, [analysis, selectedRouteId])
+
+  const activeRouteSeconds = activeRoute?.total_seconds || 0
+  const effectiveJourneySeconds = syncTripTime
+    ? Math.min(activeRouteSeconds, hourOffset * 3600)
+    : Math.min(activeRouteSeconds, manualJourneySeconds)
+
+  const handleToggleSyncTripTime = useCallback(() => {
+    setSyncTripTime((prev) => {
+      if (prev) {
+        setManualJourneySeconds(Math.min(activeRouteSeconds, hourOffset * 3600))
+      }
+      return !prev
+    })
+  }, [activeRouteSeconds, hourOffset])
+
+  const handleJourneySecondsChange = useCallback((nextSeconds) => {
+    setSyncTripTime(false)
+    setManualJourneySeconds(nextSeconds)
+  }, [])
 
   const originShort = analysis?.origin?.display_name?.split(',')[0]
   const destShort = analysis?.destination?.display_name?.split(',')[0]
@@ -209,6 +246,7 @@ export default function App() {
           focusedCheckpoint={focusedCheckpoint}
           hoveredCheckpointIndex={hoveredCheckpointIndex}
           hourOffset={hourOffset}
+          journeySeconds={effectiveJourneySeconds}
           layerMode={layerMode}
           heatmapVisible={heatmapVisible}
           theme={theme}
@@ -231,7 +269,7 @@ export default function App() {
             </div>
             <div className="min-w-0">
               <div className="truncate text-xs font-bold tracking-tight text-[var(--text-primary)]">
-                {analysis ? `${originShort} → ${destShort}` : 'Spotter Weather Truck Router'}
+                {analysis ? `${originShort} → ${destShort}` : 'RouteCast'}
               </div>
               <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
                 {analysis ? (
@@ -290,6 +328,11 @@ export default function App() {
                     <span>
                       {analysis.routes.length} Route{analysis.routes.length > 1 ? 's' : ''}
                     </span>
+                    {analysis.departure_window_advisor?.has_better_window && (
+                      <span className="risk-badge-moderate rounded border px-1 py-0.2 font-mono text-[9px] font-bold">
+                        Wait +{analysis.departure_window_advisor.shift_hours}h
+                      </span>
+                    )}
                     {activeRoute && (
                       <span className="truncate font-mono text-[11px] font-normal text-[var(--text-secondary)]">
                         · {activeRoute.name.split('(')[0].trim()}
@@ -326,6 +369,8 @@ export default function App() {
                   selectedRouteId={selectedRouteId}
                   onSelectRoute={handleSelectRoute}
                   onFocusCheckpoint={handleFocusCheckpoint}
+                  onShiftDeparture={handleShiftDeparture}
+                  isAnalyzing={isLoading}
                   theme={theme}
                 />
               </div>
@@ -345,7 +390,7 @@ export default function App() {
         <div className="glass-panel-dark custom-scrollbar max-h-[calc(100vh-88px)] overflow-y-auto rounded-2xl p-3.5">
           <div className="mb-2.5 border-b border-[var(--glass-border)] pb-2">
             <h1 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              Spotter Weather Truck Router
+              RouteCast
             </h1>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
               Configure route, departure ETA &amp; cargo load
@@ -354,6 +399,8 @@ export default function App() {
           <TripPlannerForm
             onSubmit={handleAnalyze}
             onLocationPreview={handleLocationPreview}
+            departureLocal={departureLocal}
+            onDepartureChange={setDepartureLocal}
             isLoading={isLoading}
             errorMessage={errorMessage}
           />
@@ -368,6 +415,7 @@ export default function App() {
               route={activeRoute}
               loadWeightLb={analysis.request_params?.load_weight_lb}
               hourOffset={hourOffset}
+              journeySeconds={effectiveJourneySeconds}
               hoveredCheckpointIndex={hoveredCheckpointIndex}
               onHoverCheckpoint={setHoveredCheckpointIndex}
               onSelectCheckpoint={handleFocusCheckpoint}
@@ -381,6 +429,11 @@ export default function App() {
             heatmap={analysis.heatmap}
             hourOffset={hourOffset}
             onHourChange={setHourOffset}
+            activeRoute={activeRoute}
+            journeySeconds={effectiveJourneySeconds}
+            onJourneySecondsChange={handleJourneySecondsChange}
+            syncTripTime={syncTripTime}
+            onToggleSyncTripTime={handleToggleSyncTripTime}
             layerMode={layerMode}
             onLayerModeChange={setLayerMode}
             heatmapVisible={heatmapVisible}

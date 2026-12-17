@@ -1,14 +1,21 @@
 # Single-service Render Blueprint: serves both the built Vite React SPA and Django API
-# from one Docker container on Render.
+# using Render's native Python runtime (Gunicorn + WhiteNoise).
 services:
   - type: web
-    name: spotter-weather-truck-router
-    runtime: docker
+    name: routecast
+    runtime: python
     plan: free
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
     autoDeploy: true
     healthCheckPath: /api/health/
+    buildCommand: >-
+      (command -v node >/dev/null 2>&1 && node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit((a===20&&b>=19)||(a===22&&b>=12)||a>=23?0:1)")
+      || (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz -o /tmp/node.tar.gz && mkdir -p /tmp/nodejs && tar -xzf /tmp/node.tar.gz -C /tmp/nodejs --strip-components=1 && rm -f /tmp/node.tar.gz)
+      && PATH="/tmp/nodejs/bin:$PATH" npm --prefix frontend ci
+      && PATH="/tmp/nodejs/bin:$PATH" npm --prefix frontend run build
+      && (command -v uv >/dev/null 2>&1 || pip install --no-cache-dir uv)
+      && UV_PROJECT_ENVIRONMENT=.venv uv --directory backend sync --frozen --no-dev --no-install-project
+      && DJANGO_DEBUG=False DJANGO_SETTINGS_MODULE=core.settings backend/.venv/bin/python backend/src/manage.py collectstatic --noinput
+    startCommand: backend/.venv/bin/gunicorn --chdir backend/src core.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 2 --timeout 90
     envVars:
       - key: DJANGO_DEBUG
         value: "False"
@@ -17,7 +24,7 @@ services:
       - key: DJANGO_ALLOWED_HOSTS
         value: "*"
       - key: DJANGO_CACHE_DIR
-        value: /tmp/spotter_django_cache
+        value: /tmp/routecast_django_cache
       - key: MIN_WEATHER_COVERAGE_PCT
         value: "80.0"
       - key: WEATHER_ENABLE_MET_FALLBACK

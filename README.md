@@ -1,4 +1,4 @@
-# Spotter — Weather-Aware Truck Routing
+# RouteCast — Weather-Aware Truck Routing
 
 A full-stack **React 19 + Django 5.2** application that helps commercial truck drivers and dispatchers evaluate and choose the safest route based on **weather forecasts, cargo load weight, and travel time**.
 

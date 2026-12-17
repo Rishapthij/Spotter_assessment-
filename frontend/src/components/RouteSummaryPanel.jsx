@@ -166,6 +166,8 @@ export default function RouteSummaryPanel({
   selectedRouteId,
   onSelectRoute,
   onFocusCheckpoint,
+  onShiftDeparture,
+  isAnalyzing = false,
   theme = 'dark',
 }) {
   const darkMap = theme !== 'light'
@@ -201,6 +203,7 @@ export default function RouteSummaryPanel({
 
   const {
     recommendation,
+    departure_window_advisor: windowAdvisor,
     route_notice: routeNotice,
     weather_notice: weatherNotice,
     request_params: reqParams,
@@ -272,10 +275,96 @@ export default function RouteSummaryPanel({
                   : 'NO SAFE ROUTE AVAILABLE'}
             </p>
             <p className="leading-relaxed text-[var(--text-secondary)]">{recommendation.reason}</p>
+            {Array.isArray(recommendation.explanation_bullets) &&
+              recommendation.explanation_bullets.length > 0 && (
+                <ul className="space-y-0.5 pl-3.5 text-[11px] leading-snug text-[var(--text-primary)] list-disc">
+                  {recommendation.explanation_bullets.map((bullet) => (
+                    <li key={bullet}>{bullet}</li>
+                  ))}
+                </ul>
+              )}
             {recommendation.warning && (
               <p className="risk-badge-moderate rounded-md border px-2 py-1 text-[11px] font-medium">
                 {recommendation.warning}
               </p>
+            )}
+            {windowAdvisor && (
+              <div className="pt-1">
+                {windowAdvisor.has_better_window ? (
+                  <div className="rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)]/80 p-2 font-mono text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 font-semibold text-[var(--text-warn)]">
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Best Window: Wait +{windowAdvisor.shift_hours}h (
+                          {formatEta(windowAdvisor.suggested_departure_utc).local})
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() => onShiftDeparture?.(windowAdvisor.suggested_departure_utc)}
+                        className="risk-badge-moderate shrink-0 rounded border px-2 py-0.5 text-[9px] font-bold uppercase transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        Shift &amp; Re-run
+                      </button>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-1 gap-1 text-[9.5px] text-[var(--text-secondary)]">
+                      <div>
+                        Current (+0h):{' '}
+                        <span className="text-[var(--text-primary)]">
+                          Risk {windowAdvisor.baseline_average_risk != null ? windowAdvisor.baseline_average_risk.toFixed(2) : 'N/A'} ·{' '}
+                          {windowAdvisor.baseline_no_travel_miles} NoTrv ·{' '}
+                          {windowAdvisor.baseline_severe_miles} Sev ·{' '}
+                          {windowAdvisor.baseline_high_miles} High
+                        </span>{' '}
+                        ({windowAdvisor.baseline_eligible ? 'Eligible' : 'Ineligible'})
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>
+                          Reduction:{' '}
+                          <strong className="text-[var(--text-safe)]">
+                            {windowAdvisor.hazard_reduction_miles?.no_travel > 0
+                              ? `-${windowAdvisor.hazard_reduction_miles.no_travel} NoTrv `
+                              : ''}
+                            {windowAdvisor.hazard_reduction_miles?.severe > 0
+                              ? `-${windowAdvisor.hazard_reduction_miles.severe} Sev `
+                              : ''}
+                            {windowAdvisor.hazard_reduction_miles?.high > 0
+                              ? `-${windowAdvisor.hazard_reduction_miles.high} High`
+                              : ''}
+                            {!windowAdvisor.hazard_reduction_miles?.no_travel &&
+                            !windowAdvisor.hazard_reduction_miles?.severe &&
+                            !windowAdvisor.hazard_reduction_miles?.high
+                              ? `Avg Risk ${windowAdvisor.baseline_average_risk?.toFixed(2)} -> ${windowAdvisor.suggested_average_risk?.toFixed(2)}`
+                              : 'mi'}
+                          </strong>
+                        </span>
+                        <span
+                          className={`rounded border px-1 py-0.2 text-[9px] font-semibold ${
+                            windowAdvisor.becomes_eligible
+                              ? 'risk-badge-low'
+                              : windowAdvisor.suggested_eligible
+                                ? 'border-[var(--glass-border)] text-[var(--text-safe)]'
+                                : 'risk-badge-high'
+                          }`}
+                        >
+                          {windowAdvisor.becomes_eligible
+                            ? 'Becomes Eligible'
+                            : windowAdvisor.suggested_eligible
+                              ? 'Eligible'
+                              : 'Still Ineligible'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-safe)]">
+                    <Clock className="h-3 w-3 shrink-0" />
+                    <span>{windowAdvisor.summary}</span>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
