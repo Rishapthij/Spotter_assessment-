@@ -12,7 +12,8 @@ services:
       || (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.gz -o /tmp/node.tar.gz && mkdir -p /tmp/nodejs && tar -xzf /tmp/node.tar.gz -C /tmp/nodejs --strip-components=1 && rm -f /tmp/node.tar.gz)
       && PATH="/tmp/nodejs/bin:$PATH" npm --prefix frontend ci
       && PATH="/tmp/nodejs/bin:$PATH" npm --prefix frontend run build
-      && (command -v uv >/dev/null 2>&1 || pip install --no-cache-dir uv)
+      && python -m pip install --no-cache-dir uv
+      && export PATH="$(python -c 'import site,sysconfig;print(sysconfig.get_path("scripts")+":"+site.getuserbase()+"/bin")'):$HOME/.local/bin:$PATH"
       && UV_PROJECT_ENVIRONMENT=.venv uv --directory backend sync --frozen --no-dev --no-install-project
       && DJANGO_DEBUG=False DJANGO_SETTINGS_MODULE=core.settings backend/.venv/bin/python backend/src/manage.py collectstatic --noinput
     startCommand: backend/.venv/bin/gunicorn --chdir backend/src core.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 2 --timeout 90
