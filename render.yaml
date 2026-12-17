@@ -32,3 +32,5 @@ services:
         value: "True"
       - key: API_TIMEOUT_SECONDS
         value: "15.0"
+      - key: VITE_MAPTILER_API_KEY
+        sync: false

@@ -6,6 +6,9 @@ import MapLegend from './MapLegend'
 
 const DEFAULT_CENTER = [22, 16]
 const DEFAULT_ZOOM = 2.5
+const MAPTILER_API_KEY = (import.meta.env.VITE_MAPTILER_API_KEY || '').trim()
+const MAPTILER_ATTRIBUTION =
+  '<a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener noreferrer">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">&copy; OpenStreetMap contributors</a>'
 
 function prefersReducedMotion() {
   return (
@@ -1075,10 +1078,24 @@ export default function RouteMap({
     const truckPane = map.createPane('truckPane')
     truckPane.style.zIndex = '490'
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    }).addTo(map)
+    if (MAPTILER_API_KEY) {
+      L.tileLayer(
+        `https://api.maptiler.com/maps/streets-v4/{z}/{x}/{y}.png?key=${encodeURIComponent(MAPTILER_API_KEY)}`,
+        {
+          tileSize: 512,
+          zoomOffset: -1,
+          minZoom: 1,
+          maxZoom: 19,
+          crossOrigin: true,
+          attribution: MAPTILER_ATTRIBUTION,
+        },
+      ).addTo(map)
+    } else {
+      map.attributionControl?.addAttribution(MAPTILER_ATTRIBUTION)
+      console.warn(
+        '[RouteCast] Missing VITE_MAPTILER_API_KEY environment variable. Set VITE_MAPTILER_API_KEY to load MapTiler streets-v4 base tiles.',
+      )
+    }
 
     idleAtmosphereRef.current = new IdleAtmosphereLayer({ pane: 'ambientPane' }).addTo(map)
     ambientHubLayerRef.current = L.layerGroup().addTo(map)
@@ -1766,6 +1783,15 @@ export default function RouteMap({
           </button>
         </div>
       </div>
+
+      {/* Bottom-left notice only when VITE_MAPTILER_API_KEY is missing */}
+      {!MAPTILER_API_KEY && (
+        <div className="pointer-events-none fixed bottom-3 left-3 z-[900] max-w-[min(360px,calc(100vw-24px))]">
+          <div className="glass-panel rounded-xl px-3 py-1.5 font-mono text-[10px] text-[var(--text-warn)]">
+            Base map tiles disabled: set <span className="font-semibold">VITE_MAPTILER_API_KEY</span>
+          </div>
+        </div>
+      )}
 
       {/* Bottom-Center Ambient Radar / Corridor Telemetry Scan Status */}
       {isLoading ? (
