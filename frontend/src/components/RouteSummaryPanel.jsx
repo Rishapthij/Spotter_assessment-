@@ -12,7 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
-import { RISK_META, formatDuration, formatEta } from '../utils/formatters'
+import { RISK_META, formatDuration, formatEta, getRouteStyleMeta } from '../utils/formatters'
 
 const RISK_PRIORITY = {
   'No Travel': 5,
@@ -166,7 +166,9 @@ export default function RouteSummaryPanel({
   selectedRouteId,
   onSelectRoute,
   onFocusCheckpoint,
+  theme = 'dark',
 }) {
+  const darkMap = theme !== 'light'
   const [speaking, setSpeaking] = useState(false)
   const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
 
@@ -323,8 +325,9 @@ export default function RouteSummaryPanel({
       )}
 
       <div className="space-y-2.5">
-        {routes.map((route) => {
+        {routes.map((route, routeIdx) => {
           const isSelected = route.route_id === selectedRouteId
+          const styleMeta = getRouteStyleMeta(routeIdx, darkMap)
           const rm = route.risk_miles
           const totalMiles = Math.max(route.total_miles, 0.01)
           const endpoint = route.endpoint_hazards
@@ -336,9 +339,10 @@ export default function RouteSummaryPanel({
               key={route.route_id}
               type="button"
               onClick={() => onSelectRoute(route.route_id)}
+              style={isSelected ? { borderColor: styleMeta.line } : undefined}
               className={`w-full rounded-xl border p-3 text-left transition ${
                 isSelected
-                  ? 'border-[var(--accent-primary)] bg-[var(--hud-card-active)] shadow-lg ring-1 ring-[var(--accent-primary)]/35'
+                  ? 'bg-[var(--hud-card-active)] shadow-lg ring-1 ring-white/15'
                   : route.is_recommended
                     ? 'border-[var(--accent-primary)]/60 bg-[var(--hud-card-bg)] hover:border-[var(--accent-primary)] hover:bg-[var(--hud-card-active)]'
                     : 'border-[var(--glass-border)] bg-[var(--hud-card-bg)] hover:border-[var(--text-muted)] hover:bg-[var(--hud-card-active)]'
@@ -347,6 +351,11 @@ export default function RouteSummaryPanel({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/25"
+                      style={{ backgroundColor: styleMeta.line }}
+                      title="Map route line color"
+                    />
                     <span className="text-[13px] font-bold text-[var(--text-primary)]">
                       {route.name}
                     </span>

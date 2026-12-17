@@ -2,25 +2,46 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUpDown,
   Calendar,
+  Clock,
   CloudLightning,
   Loader2,
   MapPin,
   Navigation,
   Scale,
   Truck,
+  X,
 } from 'lucide-react'
 import { fetchGeocodeSuggestions } from '../api/client'
 import { getDefaultLocalDateTimeInput, localDateTimeInputToIso } from '../utils/formatters'
 
 const SAMPLE_CORRIDORS = [
-  { label: 'Chicago -> Denver', origin: 'Chicago, IL', destination: 'Denver, CO' },
-  { label: 'Denver -> Salt Lake City', origin: 'Denver, CO', destination: 'Salt Lake City, UT' },
-  { label: 'Buffalo -> Boston', origin: 'Buffalo, NY', destination: 'Boston, MA' },
+  {
+    label: 'Chicago → Denver',
+    origin: 'Chicago, IL',
+    destination: 'Denver, CO',
+    originPreview: { lat: 41.8781, lon: -87.6298, display_name: 'Chicago, IL' },
+    destPreview: { lat: 39.7392, lon: -104.9903, display_name: 'Denver, CO' },
+  },
+  {
+    label: 'Denver → Salt Lake',
+    origin: 'Denver, CO',
+    destination: 'Salt Lake City, UT',
+    originPreview: { lat: 39.7392, lon: -104.9903, display_name: 'Denver, CO' },
+    destPreview: { lat: 40.7608, lon: -111.891, display_name: 'Salt Lake City, UT' },
+  },
+  {
+    label: 'Buffalo → Boston',
+    origin: 'Buffalo, NY',
+    destination: 'Boston, MA',
+    originPreview: { lat: 42.8864, lon: -78.8784, display_name: 'Buffalo, NY' },
+    destPreview: { lat: 42.3601, lon: -71.0589, display_name: 'Boston, MA' },
+  },
 ]
 
 function LocationAutocompleteInput({
   id,
   label,
+  headerAction,
   placeholder,
   text,
   selectedLocation,
@@ -74,11 +95,14 @@ function LocationAutocompleteInput({
 
   return (
     <div ref={containerRef} className="relative">
-      <label htmlFor={id} className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-        {label}
-      </label>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-[11px] font-medium text-[var(--text-secondary)]">
+          {label}
+        </label>
+        {headerAction}
+      </div>
       <div className="relative">
-        <MapPin className={`pointer-events-none absolute left-3 top-2.5 h-4 w-4 ${iconColor}`} />
+        <MapPin className={`pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 ${iconColor}`} />
         <input
           id={id}
           type="text"
@@ -100,10 +124,26 @@ function LocationAutocompleteInput({
           }}
           placeholder={placeholder}
           autoComplete="off"
-          className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-9 pr-8 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
+          className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-1.5 pl-8 pr-8 text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
         />
-        {loading && (
-          <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-[var(--accent-primary)]" />
+        {loading ? (
+          <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
+        ) : (
+          text && (
+            <button
+              type="button"
+              onClick={() => {
+                setDirtySearch(false)
+                setSuggestions([])
+                setOpen(false)
+                onTextChange('')
+              }}
+              aria-label={`Clear ${label}`}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--hud-pill-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )
         )}
       </div>
       {open && suggestions.length > 0 && (
@@ -131,7 +171,242 @@ function LocationAutocompleteInput({
   )
 }
 
-export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
+const MONTH_OPTIONS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
+
+const BASE_MINUTE_OPTIONS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]
+const BASE_CURRENT_YEAR = new Date().getFullYear()
+
+function formatLocalDateTimeValue(dateObj) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`
+}
+
+function parseLocalDateTimeParts(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || '')
+  if (!match) {
+    const fallback = new Date()
+    return {
+      year: fallback.getFullYear(),
+      month: fallback.getMonth() + 1,
+      day: fallback.getDate(),
+      hour24: fallback.getHours(),
+      minute: fallback.getMinutes(),
+    }
+  }
+  return {
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+    hour24: Number(match[4]),
+    minute: Number(match[5]),
+  }
+}
+
+function buildLocalDateTimeString({ year, month, day, hour24, minute }) {
+  const maxDay = new Date(year, month, 0).getDate()
+  const clampedDay = Math.min(Math.max(1, day), maxDay)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${year}-${pad(month)}-${pad(clampedDay)}T${pad(hour24)}:${pad(minute)}`
+}
+
+function DepartureDateTimePicker({ value, onChange }) {
+  const parts = parseLocalDateTimeParts(value)
+  const maxDaysInMonth = new Date(parts.year, parts.month, 0).getDate()
+  const yearSet = new Set([
+    BASE_CURRENT_YEAR - 1,
+    BASE_CURRENT_YEAR,
+    BASE_CURRENT_YEAR + 1,
+    BASE_CURRENT_YEAR + 2,
+    parts.year,
+  ])
+  const yearOptions = Array.from(yearSet).sort((a, b) => a - b)
+
+  const period = parts.hour24 >= 12 ? 'PM' : 'AM'
+  const hour12 = parts.hour24 % 12 || 12
+
+  const minuteOptions = BASE_MINUTE_OPTIONS.includes(parts.minute)
+    ? BASE_MINUTE_OPTIONS
+    : [...BASE_MINUTE_OPTIONS, parts.minute].sort((a, b) => a - b)
+
+  const updateParts = (patch) => {
+    onChange(buildLocalDateTimeString({ ...parts, ...patch }))
+  }
+
+  const applyQuickPreset = (presetType) => {
+    const d = new Date()
+    if (presetType === 'now') {
+      onChange(formatLocalDateTimeValue(d))
+    } else if (presetType === '+1h') {
+      d.setMinutes(0, 0, 0)
+      d.setHours(d.getHours() + 1)
+      onChange(formatLocalDateTimeValue(d))
+    } else if (presetType === '+3h') {
+      d.setMinutes(0, 0, 0)
+      d.setHours(d.getHours() + 3)
+      onChange(formatLocalDateTimeValue(d))
+    } else if (presetType === 'tomorrow6am') {
+      d.setDate(d.getDate() + 1)
+      d.setHours(6, 0, 0, 0)
+      onChange(formatLocalDateTimeValue(d))
+    }
+  }
+
+  const handleHour12Change = (newHour12) => {
+    const h = Number(newHour12)
+    const nextHour24 = period === 'AM' ? (h === 12 ? 0 : h) : h === 12 ? 12 : h + 12
+    updateParts({ hour24: nextHour24 })
+  }
+
+  const handlePeriodChange = (nextPeriod) => {
+    if (nextPeriod === period) return
+    const nextHour24 = nextPeriod === 'AM' ? parts.hour24 - 12 : parts.hour24 + 12
+    updateParts({ hour24: nextHour24 })
+  }
+
+  const selectClass =
+    'h-8 w-full min-w-0 cursor-pointer rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] px-2 font-mono text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60'
+
+  return (
+    <div className="space-y-2 rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)]/65 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+          Departure Date &amp; Time
+        </span>
+        <div className="flex items-center gap-1">
+          {[
+            { id: 'now', label: 'Now' },
+            { id: '+1h', label: '+1h' },
+            { id: '+3h', label: '+3h' },
+            { id: 'tomorrow6am', label: 'Tom 6A' },
+          ].map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => applyQuickPreset(preset.id)}
+              className="rounded border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:text-[var(--accent-primary)]"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Aligned 3-column grid for Date (Day / Month / Year) */}
+      <div className="grid grid-cols-[28px_1fr] items-center gap-1.5">
+        <div className="flex h-8 w-7 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)]/60 text-[var(--text-muted)]">
+          <Calendar className="h-3.5 w-3.5" />
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <select
+            aria-label="Departure day"
+            value={parts.day}
+            onChange={(e) => updateParts({ day: Number(e.target.value) })}
+            className={selectClass}
+          >
+            {Array.from({ length: maxDaysInMonth }, (_, i) => i + 1).map((d) => (
+              <option key={d} value={d}>
+                {String(d).padStart(2, '0')}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Departure month"
+            value={parts.month}
+            onChange={(e) => updateParts({ month: Number(e.target.value) })}
+            className={selectClass}
+          >
+            {MONTH_OPTIONS.map((label, idx) => (
+              <option key={label} value={idx + 1}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Departure year"
+            value={parts.year}
+            onChange={(e) => updateParts({ year: Number(e.target.value) })}
+            className={selectClass}
+          >
+            {yearOptions.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Aligned 3-column grid for Time (Hour / Minute / AM-PM) */}
+      <div className="grid grid-cols-[28px_1fr] items-center gap-1.5">
+        <div className="flex h-8 w-7 items-center justify-center rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)]/60 text-[var(--text-muted)]">
+          <Clock className="h-3.5 w-3.5" />
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <select
+            aria-label="Departure hour"
+            value={hour12}
+            onChange={(e) => handleHour12Change(e.target.value)}
+            className={selectClass}
+          >
+            {[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h) => (
+              <option key={h} value={h}>
+                {String(h).padStart(2, '0')} hr
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Departure minute"
+            value={parts.minute}
+            onChange={(e) => updateParts({ minute: Number(e.target.value) })}
+            className={selectClass}
+          >
+            {minuteOptions.map((m) => (
+              <option key={m} value={m}>
+                :{String(m).padStart(2, '0')}
+              </option>
+            ))}
+          </select>
+          <div
+            role="group"
+            aria-label="AM or PM"
+            className="grid h-8 grid-cols-2 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] p-0.5"
+          >
+            {['AM', 'PM'].map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => handlePeriodChange(p)}
+                aria-pressed={period === p}
+                className={`rounded-md font-mono text-[11px] font-semibold transition ${
+                  period === p
+                    ? 'bg-[var(--accent-primary)] text-[var(--accent-contrast)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function TripPlannerForm({ onSubmit, onLocationPreview, isLoading, errorMessage }) {
   const [originText, setOriginText] = useState('Chicago, IL')
   const [originSelected, setOriginSelected] = useState(null)
   const [destText, setDestText] = useState('Denver, CO')
@@ -149,6 +424,7 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
     setOriginText(preset.origin)
     setDestText(preset.destination)
     setLocalError(null)
+    onLocationPreview?.(preset.originPreview, preset.destPreview)
   }
 
   const handleStormDemo = () => {
@@ -160,6 +436,10 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
     setLoadWeight('45000')
     setIntervalMiles(25)
     setLocalError(null)
+    onLocationPreview?.(
+      { lat: 39.7392, lon: -104.9903, display_name: 'Denver, CO' },
+      { lat: 40.7608, lon: -111.891, display_name: 'Salt Lake City, UT' },
+    )
     onSubmit({
       origin: 'Denver, CO',
       destination: 'Salt Lake City, UT',
@@ -170,11 +450,14 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
   }
 
   const handleSwapLocations = () => {
+    const nextOriginSel = destSelected
+    const nextDestSel = originSelected
     setOriginText(destText)
-    setOriginSelected(destSelected)
+    setOriginSelected(nextOriginSel)
     setDestText(originText)
-    setDestSelected(originSelected)
+    setDestSelected(nextDestSel)
     setLocalError(null)
+    onLocationPreview?.(nextOriginSel, nextDestSel)
   }
 
   const handleFormSubmit = (e) => {
@@ -205,14 +488,14 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
   }
 
   return (
-    <form onSubmit={handleFormSubmit} className="space-y-3">
-      <div className="flex flex-wrap gap-1.5">
+    <form onSubmit={handleFormSubmit} className="space-y-2.5">
+      <div className="grid grid-cols-2 gap-1.5">
         {SAMPLE_CORRIDORS.map((preset) => (
           <button
             key={preset.label}
             type="button"
             onClick={() => handlePreset(preset)}
-            className="rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--accent-primary)]/12 hover:text-[var(--text-primary)]"
+            className="truncate rounded-lg border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--accent-primary)]/12 hover:text-[var(--text-primary)]"
           >
             {preset.label}
           </button>
@@ -222,10 +505,10 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
           onClick={handleStormDemo}
           disabled={isLoading}
           title="Load and immediately analyze Denver -> Salt Lake City with 45,000 lb cargo"
-          className="risk-badge-moderate inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition hover:opacity-90 disabled:opacity-50"
+          className="risk-badge-moderate inline-flex items-center justify-center gap-1 truncate rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition hover:opacity-90 disabled:opacity-50"
         >
-          <CloudLightning className="h-3 w-3" />
-          Storm Demo (45k lb)
+          <CloudLightning className="h-3 w-3 shrink-0" />
+          <span className="truncate">Storm Demo (45k)</span>
         </button>
       </div>
 
@@ -239,120 +522,116 @@ export default function TripPlannerForm({ onSubmit, isLoading, errorMessage }) {
           onTextChange={(val) => {
             setOriginText(val)
             setOriginSelected(null)
+            onLocationPreview?.(null, destSelected)
           }}
           onSelectSuggestion={(item) => {
             setOriginText(item.display_name)
             setOriginSelected(item)
+            onLocationPreview?.(item, destSelected)
           }}
           iconColor="text-[#10B981]"
         />
 
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={handleSwapLocations}
-            title="Swap origin and destination"
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:text-[var(--accent-primary)]"
-          >
-            <ArrowUpDown className="h-3 w-3" />
-            Swap
-          </button>
-        </div>
-
         <LocationAutocompleteInput
           id="destination-input"
           label="Destination"
+          headerAction={
+            <button
+              type="button"
+              onClick={handleSwapLocations}
+              title="Swap origin and destination"
+              className="inline-flex items-center gap-1 rounded border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-primary)]/60 hover:text-[var(--accent-primary)]"
+            >
+              <ArrowUpDown className="h-2.5 w-2.5" />
+              Swap
+            </button>
+          }
           placeholder="City, state, or lat, lon"
           text={destText}
           selectedLocation={destSelected}
           onTextChange={(val) => {
             setDestText(val)
             setDestSelected(null)
+            onLocationPreview?.(originSelected, null)
           }}
           onSelectSuggestion={(item) => {
             setDestText(item.display_name)
             setDestSelected(item)
+            onLocationPreview?.(originSelected, item)
           }}
           iconColor="text-[#F97316]"
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label
-            htmlFor="departure-input"
-            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-          >
-            Departure Date & Time
-          </label>
-          <div className="relative">
-            <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
-            <input
-              id="departure-input"
-              type="datetime-local"
-              value={departureLocal}
-              onChange={(e) => setDepartureLocal(e.target.value)}
-              className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-8 pr-2 font-mono text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
-            />
-          </div>
-        </div>
+      <DepartureDateTimePicker value={departureLocal} onChange={setDepartureLocal} />
 
-        <div>
+      <div className="space-y-1.5 rounded-xl border border-[var(--glass-border)] bg-[var(--hud-subsurface)]/65 p-2.5">
+        <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="weight-input"
-            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+            className="text-[11px] font-medium text-[var(--text-secondary)]"
           >
             Cargo Load Weight (lb)
           </label>
-          <div className="relative">
-            <Scale className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
-            <input
-              id="weight-input"
-              type="number"
-              min="1"
-              max="160000"
-              step="500"
-              value={loadWeight}
-              onChange={(e) => setLoadWeight(e.target.value)}
-              className="w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] py-2 pl-8 pr-2 font-mono text-sm text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
-            />
+          <div className="flex items-center gap-1">
+            {[
+              { label: '20k', value: '20000' },
+              { label: '35k', value: '35000' },
+              { label: '45k', value: '45000' },
+            ].map((w) => (
+              <button
+                key={w.label}
+                type="button"
+                onClick={() => setLoadWeight(w.value)}
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition ${
+                  loadWeight === w.value
+                    ? 'border-[var(--accent-primary)]/70 bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                    : 'border-[var(--glass-border)] bg-[var(--hud-pill-bg)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/50 hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {w.label}
+              </button>
+            ))}
           </div>
         </div>
-      </div>
-
-      {Number.isFinite(numericWeight) && numericWeight > 0 && (
-        <div className="rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
-          <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            <Truck className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-            <span>
-              Active Load Rules (
-              <span className="font-mono text-[var(--accent-secondary)]">
-                {numericWeight.toLocaleString()} lb
-              </span>
-              )
+        <div className="relative">
+          <Scale className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <input
+            id="weight-input"
+            type="number"
+            min="1"
+            max="160000"
+            step="500"
+            value={loadWeight}
+            onChange={(e) => setLoadWeight(e.target.value)}
+            className="h-8 w-full rounded-lg border border-[var(--glass-border)] bg-[var(--hud-input-bg)] pl-8 pr-3 font-mono text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-primary)]/60"
+          />
+        </div>
+        {Number.isFinite(numericWeight) && numericWeight > 0 && (
+          <div className="flex items-center gap-1.5 pt-0.5 text-[10px] text-[var(--text-muted)]">
+            <Truck className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+            <span className="truncate font-mono">
+              {numericWeight > 40000
+                ? '35–44 mph -> Severe | >=45 mph -> No Travel'
+                : numericWeight > 30000
+                  ? '45–54 mph -> No Travel | >=55 mph -> No Travel'
+                  : 'Standard (>=55 mph wind -> No Travel)'}
             </span>
           </div>
-          <p className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-            {numericWeight > 40000
-              ? '35–44 mph wind -> Severe | 45–54 mph -> No Travel | >=55 mph -> No Travel'
-              : numericWeight > 30000
-                ? '45–54 mph wind -> No Travel | >=55 mph -> No Travel'
-                : 'Standard thresholds apply (>=55 mph wind -> No Travel)'}
-          </p>
-        </div>
-      )}
+        )}
+      </div>
 
       <div>
-        <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+        <span className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
           Weather Sampling Interval
         </span>
-        <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-1">
+        <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-subsurface)] p-1">
           {[10, 25, 50].map((val) => (
             <button
               key={val}
               type="button"
               onClick={() => setIntervalMiles(val)}
-              className={`rounded-md py-1.5 font-mono text-xs font-semibold transition ${
+              className={`rounded-md py-1 font-mono text-[11px] font-semibold transition ${
                 intervalMiles === val
                   ? 'bg-[var(--accent-primary)] text-[var(--accent-contrast)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--hud-pill-hover)] hover:text-[var(--text-primary)]'

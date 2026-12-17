@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronUp, Layers } from 'lucide-react'
-import { CHECKPOINT_EXPLANATIONS, RISK_META, getWeatherLayers } from '../utils/formatters'
+import { CHECKPOINT_EXPLANATIONS, RISK_META, getRouteStyleMeta, getWeatherLayers } from '../utils/formatters'
 
 export default function MapLegend({
   layerMode,
@@ -17,9 +17,7 @@ export default function MapLegend({
   const layers = getWeatherLayers(theme)
   const layer = layers[layerMode] || layers.risk
 
-  const selectedRoute = routes?.find((r) => r.route_id === selectedRouteId) || routes?.[0] || null
-  const isViewingSelectedAlt = Boolean(selectedRoute && !selectedRoute.is_recommended)
-  const hasMultipleAlts = (routes?.filter((r) => !r.is_recommended).length || 0) > 1
+  const darkMap = theme !== 'light'
   const noCoverageAtHour = hasHeatmap && totalPointsCount > 0 && availablePointsCount === 0
 
   return (
@@ -162,28 +160,73 @@ export default function MapLegend({
           <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
             Routes
           </div>
-          <div className="space-y-1 text-[10px] text-[var(--text-secondary)]">
-            <div className="flex items-center gap-2">
-              <span className="inline-block h-0.5 w-5 shrink-0 rounded-full bg-[var(--accent-primary)]" />
-              <span>Recommended route</span>
+          {routes?.length > 0 ? (
+            <div className="space-y-1 text-[10px] text-[var(--text-secondary)]">
+              {routes.map((route, idx) => {
+                const styleMeta = getRouteStyleMeta(idx, darkMap)
+                const isSelected = route.route_id === (selectedRouteId || routes[0]?.route_id)
+                const shortName = route.name.split('(')[0].trim()
+                const suffix = route.is_recommended
+                  ? 'Recommended'
+                  : isSelected
+                    ? 'Selected'
+                    : 'Alternative'
+                return (
+                  <div key={route.route_id} className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {isSelected || route.is_recommended ? (
+                        <span
+                          className="inline-block h-[3px] w-5 shrink-0 rounded-full"
+                          style={{ backgroundColor: styleMeta.line }}
+                        />
+                      ) : (
+                        <span
+                          className="inline-block w-5 shrink-0 border-t-2 border-dashed"
+                          style={{ borderColor: styleMeta.line }}
+                        />
+                      )}
+                      <span
+                        className={`truncate ${
+                          isSelected ? 'font-semibold text-[var(--text-primary)]' : ''
+                        }`}
+                      >
+                        {shortName}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                      {suffix}
+                    </span>
+                  </div>
+                )
+              })}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="inline-block w-5 shrink-0 border-t-2 border-dashed border-[var(--text-muted)]" />
-              <span>Alternative route 1</span>
+          ) : (
+            <div className="space-y-1 text-[10px] text-[var(--text-secondary)]">
+              {[
+                { idx: 0, label: 'Route A (Primary / Rec)', solid: true },
+                { idx: 1, label: 'Route B (Alternative 1)', solid: false },
+                { idx: 2, label: 'Route C (Alternative 2)', solid: false },
+              ].map((item) => {
+                const styleMeta = getRouteStyleMeta(item.idx, darkMap)
+                return (
+                  <div key={item.idx} className="flex items-center gap-2">
+                    {item.solid ? (
+                      <span
+                        className="inline-block h-[3px] w-5 shrink-0 rounded-full"
+                        style={{ backgroundColor: styleMeta.line }}
+                      />
+                    ) : (
+                      <span
+                        className="inline-block w-5 shrink-0 border-t-2 border-dashed"
+                        style={{ borderColor: styleMeta.line }}
+                      />
+                    )}
+                    <span>{item.label}</span>
+                  </div>
+                )
+              })}
             </div>
-            {(hasMultipleAlts || !routes?.length || expanded) && (
-              <div className="flex items-center gap-2">
-                <span className="inline-block w-5 shrink-0 border-t-2 border-dashed border-[#8B5CF6]" />
-                <span>Additional alternative</span>
-              </div>
-            )}
-            {(isViewingSelectedAlt || expanded) && (
-              <div className="flex items-center gap-2">
-                <span className="inline-block h-0.5 w-5 shrink-0 rounded-full bg-[var(--accent-primary)] shadow-[0_0_6px_var(--accent-primary)]" />
-                <span className="text-[var(--accent-secondary)]">Selected alternative</span>
-              </div>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>

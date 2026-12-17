@@ -1,12 +1,45 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Pencil, Route, Truck, X } from 'lucide-react'
-import { analyzeRoutes } from './api/client'
+import { analyzeRoutes, fetchGeocodeSuggestions } from './api/client'
 import ForecastSlider from './components/ForecastSlider'
 import RouteMap from './components/RouteMap'
 import RouteSummaryPanel from './components/RouteSummaryPanel'
 import TripPlannerForm from './components/TripPlannerForm'
 import WeatherProfileChart from './components/WeatherProfileChart'
 import { formatDuration } from './utils/formatters'
+
+const KNOWN_CITY_COORDS = {
+  'chicago, il': { lat: 41.8781, lon: -87.6298, display_name: 'Chicago, IL' },
+  'denver, co': { lat: 39.7392, lon: -104.9903, display_name: 'Denver, CO' },
+  'salt lake city, ut': { lat: 40.7608, lon: -111.891, display_name: 'Salt Lake City, UT' },
+  'buffalo, ny': { lat: 42.8864, lon: -78.8784, display_name: 'Buffalo, NY' },
+  'boston, ma': { lat: 42.3601, lon: -71.0589, display_name: 'Boston, MA' },
+}
+
+function resolveImmediateCoords(locationInput, fallbackPreview, label) {
+  if (
+    typeof locationInput === 'object' &&
+    locationInput?.lat != null &&
+    locationInput?.lon != null
+  ) {
+    return {
+      lat: Number(locationInput.lat),
+      lon: Number(locationInput.lon),
+      display_name: label,
+    }
+  }
+  if (fallbackPreview) return fallbackPreview
+  const cleaned = String(label || '').trim()
+  const coordMatch = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(cleaned)
+  if (coordMatch) {
+    return {
+      lat: Number(coordMatch[1]),
+      lon: Number(coordMatch[2]),
+      display_name: cleaned,
+    }
+  }
+  return KNOWN_CITY_COORDS[cleaned.toLowerCase()] || null
+}
 
 export default function App() {
   const [analysis, setAnalysis] = useState(null)
@@ -22,10 +55,28 @@ export default function App() {
   const [routesExpanded, setRoutesExpanded] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [theme, setTheme] = useState('dark')
+  const [previewLocations, setPreviewLocations] = useState({ origin: null, destination: null })
+  const previewLocationsRef = useRef({ origin: null, destination: null })
+  const [pendingCorridor, setPendingCorridor] = useState(null)
   const abortRef = useRef(null)
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
+  }, [])
+
+  const handleLocationPreview = useCallback((originLoc, destLoc) => {
+    const next = {
+      origin:
+        originLoc && Number.isFinite(Number(originLoc.lat)) && Number.isFinite(Number(originLoc.lon))
+          ? { lat: Number(originLoc.lat), lon: Number(originLoc.lon), display_name: originLoc.display_name || 'Origin' }
+          : null,
+      destination:
+        destLoc && Number.isFinite(Number(destLoc.lat)) && Number.isFinite(Number(destLoc.lon))
+          ? { lat: Number(destLoc.lat), lon: Number(destLoc.lon), display_name: destLoc.display_name || 'Destination' }
+          : null,
+    }
+    previewLocationsRef.current = next
+    setPreviewLocations(next)
   }, [])
 
   const handleAnalyze = useCallback(async (payload) => {
@@ -33,8 +84,57 @@ export default function App() {
     const controller = new AbortController()
     abortRef.current = controller
 
+    const originLabel =
+      typeof payload.origin === 'string'
+        ? payload.origin
+        : payload.origin?.display_name || 'Origin'
+    const destLabel =
+      typeof payload.destination === 'string'
+        ? payload.destination
+        : payload.destination?.display_name || 'Destination'
+    const latestPreview = previewLocationsRef.current
+    const originCoords = resolveImmediateCoords(payload.origin, latestPreview.origin, originLabel)
+    const destCoords = resolveImmediateCoords(payload.destination, latestPreview.destination, destLabel)
+
     setIsLoading(true)
+    setPendingCorridor({ originLabel, destLabel, originCoords, destCoords })
     setErrorMessage(null)
+
+    if (!originCoords || !destCoords) {
+      Promise.all([
+        originCoords
+          ? Promise.resolve(originCoords)
+          : fetchGeocodeSuggestions(originLabel, controller.signal)
+              .then((res) =>
+                res?.[0]
+                  ? { lat: Number(res[0].lat), lon: Number(res[0].lon), display_name: res[0].display_name }
+                  : null,
+              )
+              .catch(() => null),
+        destCoords
+          ? Promise.resolve(destCoords)
+          : fetchGeocodeSuggestions(destLabel, controller.signal)
+              .then((res) =>
+                res?.[0]
+                  ? { lat: Number(res[0].lat), lon: Number(res[0].lon), display_name: res[0].display_name }
+                  : null,
+              )
+              .catch(() => null),
+      ]).then(([resolvedOrigin, resolvedDest]) => {
+        if (controller.signal.aborted || abortRef.current !== controller) return
+        if (resolvedOrigin || resolvedDest) {
+          setPendingCorridor((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  originCoords: resolvedOrigin || prev.originCoords,
+                  destCoords: resolvedDest || prev.destCoords,
+                }
+              : prev,
+          )
+        }
+      })
+    }
 
     try {
       const data = await analyzeRoutes(payload, controller.signal)
@@ -53,7 +153,17 @@ export default function App() {
       }
     } finally {
       setIsLoading(false)
+      setPendingCorridor(null)
     }
+  }, [])
+
+  const handleCancelAnalyze = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort()
+      abortRef.current = null
+    }
+    setIsLoading(false)
+    setPendingCorridor(null)
   }, [])
 
   const handleSelectRoute = useCallback((routeId) => {
@@ -103,6 +213,11 @@ export default function App() {
           heatmapVisible={heatmapVisible}
           theme={theme}
           onToggleTheme={handleToggleTheme}
+          isLoading={isLoading}
+          pendingCorridor={pendingCorridor}
+          previewOrigin={previewLocations.origin}
+          previewDestination={previewLocations.destination}
+          onCancelAnalyze={handleCancelAnalyze}
         />
       </div>
 
@@ -211,6 +326,7 @@ export default function App() {
                   selectedRouteId={selectedRouteId}
                   onSelectRoute={handleSelectRoute}
                   onFocusCheckpoint={handleFocusCheckpoint}
+                  theme={theme}
                 />
               </div>
             )}
@@ -226,29 +342,18 @@ export default function App() {
             : 'pointer-events-none -translate-y-2 opacity-0'
         }`}
       >
-        <div className="glass-panel-dark custom-scrollbar max-h-[calc(100vh-92px)] overflow-y-auto rounded-2xl p-4">
-          <div className="mb-3 flex items-center justify-between border-b border-[var(--glass-border)] pb-2.5">
-            <div>
-              <h1 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                Spotter Weather Truck Router
-              </h1>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Configure route, departure ETA &amp; cargo load
-              </p>
-            </div>
-            {analysis && (
-              <button
-                type="button"
-                onClick={() => setTripEditorOpen(false)}
-                aria-label="Close trip planner"
-                className="rounded-lg border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] p-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
+        <div className="glass-panel-dark custom-scrollbar max-h-[calc(100vh-88px)] overflow-y-auto rounded-2xl p-3.5">
+          <div className="mb-2.5 border-b border-[var(--glass-border)] pb-2">
+            <h1 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              Spotter Weather Truck Router
+            </h1>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              Configure route, departure ETA &amp; cargo load
+            </p>
           </div>
           <TripPlannerForm
             onSubmit={handleAnalyze}
+            onLocationPreview={handleLocationPreview}
             isLoading={isLoading}
             errorMessage={errorMessage}
           />

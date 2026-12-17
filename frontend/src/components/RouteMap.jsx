@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
-import { LocateFixed, Maximize2, Minimize2, Minus, Moon, Plus, Sun } from 'lucide-react'
-import { RISK_META, WEATHER_LAYERS, formatDuration, formatEta, getWeatherLayers } from '../utils/formatters'
+import { LocateFixed, Maximize2, Minimize2, Minus, Moon, Plus, Radio, Sun, Wind, X } from 'lucide-react'
+import { RISK_META, WEATHER_LAYERS, formatDuration, formatEta, getRouteStyleMeta, getWeatherLayers } from '../utils/formatters'
 import MapLegend from './MapLegend'
 
-const DEFAULT_CENTER = [39.8283, -98.5795]
-const DEFAULT_ZOOM = 4
+const DEFAULT_CENTER = [22, 16]
+const DEFAULT_ZOOM = 2.5
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+  )
+}
 
 function getFitBoundsOptions() {
   const isCompact = typeof window !== 'undefined' && window.innerWidth < 640
   return {
-    paddingTopLeft: isCompact ? [28, 92] : [80, 98],
-    paddingBottomRight: isCompact ? [28, 165] : [270, 160],
+    paddingTopLeft: isCompact ? [36, 98] : [96, 115],
+    paddingBottomRight: isCompact ? [36, 170] : [305, 165],
     maxZoom: 11,
   }
 }
@@ -355,6 +362,387 @@ class CorridorHeatmapLayer extends L.Layer {
   }
 }
 
+/**
+ * Common, location-agnostic ambient layer: renders global drifting jet-stream streamlines
+ * and flowing atmospheric wave contours across the viewport when idle, or a target-aware
+ * Doppler radar + corridor scan beam while routes/weather are loading.
+ */
+class IdleAtmosphereLayer extends L.Layer {
+  constructor(options = {}) {
+    super(options)
+    this._mode = 'idle'
+    this._dark = true
+    this._targetCorridor = null
+    this._canvas = null
+    this._raf = null
+    this._paused = false
+    this._particles = []
+    this._lastTs = 0
+  }
+
+  setState(mode, dark, targetCorridor = null) {
+    const modeChanged = this._mode !== mode
+    this._mode = mode
+    this._dark = dark
+    this._targetCorridor = targetCorridor
+    if (!this._map) return
+    if (mode === 'off') {
+      this._stopLoop()
+      this._clearCanvas()
+      return
+    }
+    if (modeChanged || !this._raf) {
+      this._startLoop()
+    }
+  }
+
+  getEvents() {
+    return {
+      movestart: this._onInteractStart,
+      zoomstart: this._onInteractStart,
+      moveend: this._onInteractEnd,
+      zoomend: this._onInteractEnd,
+    }
+  }
+
+  onAdd() {
+    if (!this._canvas) {
+      const canvas = document.createElement('canvas')
+      canvas.className = 'leaflet-layer pointer-events-none'
+      this._canvas = canvas
+    }
+    this.getPane().appendChild(this._canvas)
+    this._syncCanvasSize()
+    if (this._mode !== 'off') {
+      this._startLoop()
+    }
+  }
+
+  onRemove() {
+    this._stopLoop()
+    if (this._canvas) {
+      this._canvas.remove()
+      this._canvas = null
+    }
+  }
+
+  _onInteractStart() {
+    this._paused = true
+    this._clearCanvas()
+  }
+
+  _onInteractEnd() {
+    this._paused = false
+    this._syncCanvasSize()
+    if (this._mode !== 'off' && !this._raf) {
+      this._startLoop()
+    }
+  }
+
+  _syncCanvasSize() {
+    const map = this._map
+    const canvas = this._canvas
+    if (!map || !canvas) return
+    const topLeft = map.containerPointToLayerPoint([0, 0])
+    L.DomUtil.setPosition(canvas, topLeft)
+    const size = map.getSize()
+    if (canvas.width !== size.x) canvas.width = size.x
+    if (canvas.height !== size.y) canvas.height = size.y
+    this._seedParticles(size.x, size.y)
+  }
+
+  _sampleWindVector(x, y, sec) {
+    const map = this._map
+    const lat = map ? map.containerPointToLatLng([x, y]).lat : 30
+    const absLat = Math.abs(lat)
+
+    let baseVx = 1.65
+    let baseVy = 0.55 * Math.sin(x * 0.0048 + sec * 0.35 + lat * 0.05)
+    if (absLat < 24) {
+      baseVx = -1.2 - 0.22 * Math.cos(lat * 0.08)
+      baseVy = (lat >= 0 ? 0.34 : -0.34) + 0.3 * Math.sin(x * 0.0055 - sec * 0.3)
+    } else if (absLat > 62) {
+      baseVx = -1.0
+      baseVy = 0.32 * Math.cos(x * 0.005 + sec * 0.28)
+    } else {
+      const jetBoost = Math.exp(-Math.pow((absLat - 42) / 14, 2)) * 1.1
+      baseVx = 1.45 + jetBoost
+      baseVy = 0.72 * Math.sin(x * 0.0045 + y * 0.0038 + sec * 0.4)
+    }
+    return { vx: baseVx, vy: baseVy, speed: Math.hypot(baseVx, baseVy) }
+  }
+
+  _buildPreseededTrail(startX, startY, sec, steps = 22) {
+    const trail = [{ x: startX, y: startY }]
+    let cx = startX
+    let cy = startY
+    for (let s = 0; s < steps; s += 1) {
+      const { vx, vy } = this._sampleWindVector(cx, cy, sec)
+      cx += vx * 1.15
+      cy += vy * 1.15
+      trail.push({ x: cx, y: cy })
+    }
+    return { x: cx, y: cy, trail }
+  }
+
+  _seedParticles(w, h) {
+    const count = 175
+    const sec = performance.now() * 0.001
+    const pts = []
+    for (let i = 0; i < count; i += 1) {
+      const sx = Math.random() * Math.max(w, 300)
+      const sy = Math.random() * Math.max(h, 300)
+      const initialSteps = Math.floor(6 + Math.random() * 18)
+      const seeded = this._buildPreseededTrail(sx, sy, sec, initialSteps)
+      pts.push({
+        x: seeded.x,
+        y: seeded.y,
+        trail: seeded.trail,
+        age: Math.random() * 95,
+        maxAge: 95 + Math.random() * 65,
+      })
+    }
+    this._particles = pts
+  }
+
+  _clearCanvas() {
+    if (!this._canvas) return
+    const ctx = this._canvas.getContext('2d')
+    if (ctx) ctx.clearRect(0, 0, this._canvas.width, this._canvas.height)
+  }
+
+  _stopLoop() {
+    if (this._raf) {
+      cancelAnimationFrame(this._raf)
+      this._raf = null
+    }
+  }
+
+  _startLoop() {
+    this._stopLoop()
+    this._syncCanvasSize()
+    if (prefersReducedMotion()) {
+      this._drawFrame(performance.now(), 0.016)
+      return
+    }
+    this._lastTs = performance.now()
+    const tick = (now) => {
+      this._raf = null
+      if (!this._map || !this._canvas || this._mode === 'off') return
+      const dt = Math.min(0.05, Math.max(0.008, (now - this._lastTs) / 1000))
+      this._lastTs = now
+      if (!this._paused) {
+        this._drawFrame(now, dt)
+      }
+      this._raf = requestAnimationFrame(tick)
+    }
+    this._raf = requestAnimationFrame(tick)
+  }
+
+  _drawFrame(now, dt) {
+    const map = this._map
+    const canvas = this._canvas
+    if (!map || !canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const w = canvas.width
+    const h = canvas.height
+    if (w <= 0 || h <= 0) return
+
+    ctx.clearRect(0, 0, w, h)
+
+    if (this._mode === 'loading') {
+      const origin = this._targetCorridor?.origin
+      const dest = this._targetCorridor?.destination
+      const hasBoth = Boolean(origin && dest)
+      const hasOne = Boolean(origin || dest)
+
+      let cx = w * 0.5
+      let cy = h * 0.5
+      let pA = null
+      let pB = null
+
+      if (hasBoth) {
+        pA = map.latLngToContainerPoint([origin.lat, origin.lon])
+        pB = map.latLngToContainerPoint([dest.lat, dest.lon])
+        cx = (pA.x + pB.x) * 0.5
+        cy = (pA.y + pB.y) * 0.5
+      } else if (hasOne) {
+        const pt = origin || dest
+        const p = map.latLngToContainerPoint([pt.lat, pt.lon])
+        cx = p.x
+        cy = p.y
+      }
+
+      const spanPx = pA && pB ? Math.hypot(pB.x - pA.x, pB.y - pA.y) : 0
+      const maxR = Math.max(
+        105,
+        Math.min(Math.min(w, h) * 0.38, spanPx > 40 ? spanPx * 0.68 : Math.min(w, h) * 0.35),
+      )
+      const t = (now * 0.00085) % 1
+      const accent = this._dark ? '56, 189, 248' : '2, 132, 199'
+      const bright = this._dark ? '165, 243, 252' : '3, 105, 161'
+
+      // Outer calibrated radar perimeter + degree ticks + crosshairs
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(cx, cy, maxR, 0, Math.PI * 2)
+      ctx.strokeStyle = `rgba(${accent}, ${this._dark ? 0.34 : 0.4})`
+      ctx.lineWidth = 1.5
+      ctx.stroke()
+
+      for (let deg = 0; deg < 360; deg += 15) {
+        const rad = (deg * Math.PI) / 180
+        const inner = deg % 45 === 0 ? maxR - 9 : maxR - 4.5
+        ctx.beginPath()
+        ctx.moveTo(cx + Math.cos(rad) * inner, cy + Math.sin(rad) * inner)
+        ctx.lineTo(cx + Math.cos(rad) * maxR, cy + Math.sin(rad) * maxR)
+        ctx.strokeStyle = `rgba(${bright}, ${deg % 45 === 0 ? 0.6 : 0.32})`
+        ctx.lineWidth = deg % 45 === 0 ? 1.5 : 1
+        ctx.stroke()
+      }
+
+      ctx.beginPath()
+      ctx.moveTo(cx - maxR, cy)
+      ctx.lineTo(cx + maxR, cy)
+      ctx.moveTo(cx, cy - maxR)
+      ctx.lineTo(cx, cy + maxR)
+      ctx.strokeStyle = `rgba(${accent}, 0.16)`
+      ctx.lineWidth = 1
+      ctx.stroke()
+      ctx.restore()
+
+      // Luminous expanding pulse rings
+      for (let ring = 0; ring < 3; ring += 1) {
+        const phase = (t + ring * 0.33) % 1
+        const r = 14 + phase * maxR
+        const alpha = (1 - phase) * (this._dark ? 0.68 : 0.58)
+        ctx.beginPath()
+        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+        ctx.strokeStyle = `rgba(${accent}, ${alpha.toFixed(3)})`
+        ctx.lineWidth = 2.4
+        ctx.stroke()
+      }
+
+      // Bright Doppler sweep wedge + laser leading edge
+      const sweepAngle = (now * 0.0024) % (Math.PI * 2)
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.rotate(sweepAngle)
+      const grad = ctx.createLinearGradient(0, 0, maxR, 0)
+      grad.addColorStop(0, `rgba(${accent}, 0.48)`)
+      grad.addColorStop(1, `rgba(${accent}, 0.04)`)
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.arc(0, 0, maxR, -0.34, 0)
+      ctx.closePath()
+      ctx.fillStyle = grad
+      ctx.fill()
+
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.lineTo(maxR, 0)
+      ctx.strokeStyle = `rgba(${bright}, 0.9)`
+      ctx.lineWidth = 2
+      ctx.stroke()
+      ctx.restore()
+
+      // Active corridor scan beam between chosen Origin and Destination
+      if (pA && pB) {
+        const mx = (pA.x + pB.x) * 0.5
+        const my = (pA.y + pB.y) * 0.5 - spanPx * 0.14
+        ctx.save()
+        ctx.beginPath()
+        ctx.setLineDash([6, 6])
+        ctx.moveTo(pA.x, pA.y)
+        ctx.quadraticCurveTo(mx, my, pB.x, pB.y)
+        ctx.strokeStyle = `rgba(${bright}, 0.85)`
+        ctx.lineWidth = 2.4
+        ctx.stroke()
+
+        const u = (now * 0.0012) % 1
+        for (let tail = 4; tail >= 0; tail -= 1) {
+          const tu = Math.max(0, u - tail * 0.025)
+          const inv = 1 - tu
+          const bx = inv * inv * pA.x + 2 * inv * tu * mx + tu * tu * pB.x
+          const by = inv * inv * pA.y + 2 * inv * tu * my + tu * tu * pB.y
+          ctx.setLineDash([])
+          ctx.beginPath()
+          ctx.arc(bx, by, tail === 0 ? 4.8 : 3.2 - tail * 0.45, 0, Math.PI * 2)
+          ctx.fillStyle = `rgba(${bright}, ${(1 - tail * 0.18).toFixed(2)})`
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+      return
+    }
+
+    // Idle mode: silky Windy/Nullschool-style tapered jet-stream ribbons (no spiky arrowheads)
+    const sec = now * 0.001
+    ctx.save()
+
+    const stepScale = dt * 54
+    for (let i = 0; i < this._particles.length; i += 1) {
+      const p = this._particles[i]
+      const { vx, vy, speed } = this._sampleWindVector(p.x, p.y, sec)
+      const nx = p.x + vx * stepScale
+      const ny = p.y + vy * stepScale
+
+      p.trail.push({ x: nx, y: ny })
+      if (p.trail.length > 26) p.trail.shift()
+
+      const lifeT = p.age / p.maxAge
+      const lifeFade = Math.sin(Math.min(1, lifeT) * Math.PI)
+
+      // Smooth cohesive atmospheric palette: Calm Teal -> Mid-Latitude Sky Cyan -> Jet-Stream Ice/Emerald
+      let colorRgb
+      if (speed > 2.25) {
+        colorRgb = this._dark ? '165, 243, 252' : '14, 165, 233'
+      } else if (speed > 1.55) {
+        colorRgb = this._dark ? '56, 189, 248' : '2, 132, 199'
+      } else {
+        colorRgb = this._dark ? '45, 212, 191' : '13, 148, 136'
+      }
+
+      if (p.trail.length >= 2) {
+        const len = p.trail.length - 1
+        for (let s = 1; s < p.trail.length; s += 1) {
+          const segFrac = s / len
+          const segAlpha = lifeFade * segFrac * segFrac * (this._dark ? 0.85 : 0.72)
+          if (segAlpha < 0.015) continue
+          ctx.beginPath()
+          ctx.moveTo(p.trail[s - 1].x, p.trail[s - 1].y)
+          ctx.lineTo(p.trail[s].x, p.trail[s].y)
+          ctx.strokeStyle = `rgba(${colorRgb}, ${segAlpha.toFixed(3)})`
+          ctx.lineWidth = 0.45 + segFrac * 1.45
+          ctx.lineCap = 'round'
+          ctx.stroke()
+        }
+
+        // Soft glowing comet tip dot (communicates flow direction smoothly without spiky arrows)
+        const head = p.trail[p.trail.length - 1]
+        const tipAlpha = lifeFade * (this._dark ? 0.9 : 0.8)
+        ctx.beginPath()
+        ctx.arc(head.x, head.y, 1.35, 0, Math.PI * 2)
+        ctx.fillStyle = `rgba(${colorRgb}, ${tipAlpha.toFixed(3)})`
+        ctx.fill()
+      }
+
+      p.x = nx
+      p.y = ny
+      p.age += dt * 22
+      if (p.age >= p.maxAge || p.x > w + 36 || p.x < -36 || p.y < -36 || p.y > h + 36) {
+        p.x = Math.random() * w
+        p.y = Math.random() * h
+        p.trail = [{ x: p.x, y: p.y }]
+        p.age = 0
+      }
+    }
+    ctx.restore()
+  }
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -362,6 +750,45 @@ function escapeHtml(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;')
+}
+
+/**
+ * Innovative Logistics Telemetry Node for Origin (Departure Hub) and Destination (Arrival Target).
+ */
+function buildDispatchEndpointIcon({ kind, displayName, darkMap = true, isPreview = false }) {
+  const isOrigin = kind === 'origin'
+  const accent = isOrigin ? '#10B981' : '#F97316'
+  const glow = isOrigin ? 'rgba(16,185,129,0.52)' : 'rgba(249,115,22,0.52)'
+  const shortCity = String(displayName || (isOrigin ? 'Origin' : 'Dest'))
+    .split(',')[0]
+    .trim()
+  const tagText = `${isOrigin ? 'DEP' : 'ARR'} · ${shortCity}`
+  const pillBg = darkMap ? 'rgba(8,15,28,0.9)' : 'rgba(255,255,255,0.95)'
+  const pillText = darkMap ? '#F8FAFC' : '#0F172A'
+  const coreBg = darkMap ? 'rgba(8,15,28,0.94)' : '#FFFFFF'
+  const animClass = isPreview ? 'spotter-hub-ring' : ''
+  const dropClass = isPreview ? '' : 'spotter-endpoint-drop'
+
+  const glyphSvg = isOrigin
+    ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${accent}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7Z"/></svg>`
+    : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${accent}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>`
+
+  const labelPos = isOrigin ? 'bottom:33px;' : 'top:33px;'
+
+  return L.divIcon({
+    className: isPreview ? 'spotter-preview-pin' : 'spotter-endpoint-pin',
+    html: `<div class="${dropClass}" style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
+      <span class="${animClass}" style="position:absolute;inset:-3px;border-radius:11px;border:1.5px solid ${accent};opacity:${isPreview ? '0.85' : '0.42'};background:${accent}18;"></span>
+      <div style="position:relative;width:28px;height:28px;border-radius:9px;background:${coreBg};border:2px solid ${accent};box-shadow:0 0 14px ${glow},0 4px 12px rgba(2,6,23,0.45);display:flex;align-items:center;justify-content:center;">
+        ${glyphSvg}
+      </div>
+      <div style="position:absolute;${labelPos}left:50%;transform:translateX(-50%);white-space:nowrap;max-width:128px;overflow:hidden;text-overflow:ellipsis;padding:2px 7px;border-radius:9999px;background:${pillBg};color:${pillText};border:1px solid ${accent}99;font-family:'JetBrains Mono',monospace;font-size:9.5px;font-weight:700;letter-spacing:0.02em;box-shadow:0 4px 10px rgba(2,6,23,0.32);pointer-events:none;">
+        ${escapeHtml(tagText)}
+      </div>
+    </div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+  })
 }
 
 function buildCheckpointTooltipText(cp) {
@@ -447,9 +874,25 @@ export default function RouteMap({
   heatmapVisible,
   theme = 'dark',
   onToggleTheme,
+  isLoading = false,
+  pendingCorridor = null,
+  previewOrigin = null,
+  previewDestination = null,
+  onCancelAnalyze,
 }) {
   const darkMap = theme !== 'light'
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [slowScanKey, setSlowScanKey] = useState(null)
+  const scanKey = isLoading
+    ? `${pendingCorridor?.originLabel || ''}:${pendingCorridor?.destLabel || ''}`
+    : null
+  const slowLoadingHint = Boolean(isLoading && slowScanKey === scanKey)
+
+  useEffect(() => {
+    if (!isLoading || !scanKey) return undefined
+    const timer = setTimeout(() => setSlowScanKey(scanKey), 5500)
+    return () => clearTimeout(timer)
+  }, [isLoading, scanKey])
   const containerRef = useRef(null)
   const mapRef = useRef(null)
   const routesLayerRef = useRef(null)
@@ -457,11 +900,15 @@ export default function RouteMap({
   const endpointsLayerRef = useRef(null)
   const truckLayerRef = useRef(null)
   const hoverLayerRef = useRef(null)
+  const ambientHubLayerRef = useRef(null)
   const heatLayerRef = useRef(null)
+  const idleAtmosphereRef = useRef(null)
+  const routeRevealRafRef = useRef(null)
   const checkpointMarkersRef = useRef(new Map())
   const allBoundsRef = useRef(null)
   const lastFittedAnalysisRef = useRef(null)
   const lastFittedRouteIdRef = useRef(null)
+  const lastRevealedKeyRef = useRef(null)
 
   useEffect(() => {
     const onFsChange = () => {
@@ -473,7 +920,11 @@ export default function RouteMap({
 
   const handleFitRoutes = useCallback(() => {
     if (mapRef.current && allBoundsRef.current) {
-      mapRef.current.fitBounds(allBoundsRef.current, getFitBoundsOptions())
+      mapRef.current.flyToBounds(allBoundsRef.current, {
+        ...getFitBoundsOptions(),
+        duration: prefersReducedMotion() ? 0 : 0.75,
+        easeLinearity: 0.25,
+      })
     }
   }, [])
 
@@ -532,9 +983,16 @@ export default function RouteMap({
     const map = L.map(containerRef.current, {
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
+      zoomSnap: 0.25,
+      minZoom: 2,
+      worldCopyJump: true,
       zoomControl: false,
       preferCanvas: true,
     })
+
+    const ambientPane = map.createPane('ambientPane')
+    ambientPane.style.zIndex = '340'
+    ambientPane.style.pointerEvents = 'none'
 
     const heatmapPane = map.createPane('heatmapPane')
     heatmapPane.style.zIndex = '350'
@@ -558,6 +1016,8 @@ export default function RouteMap({
       maxZoom: 19,
     }).addTo(map)
 
+    idleAtmosphereRef.current = new IdleAtmosphereLayer({ pane: 'ambientPane' }).addTo(map)
+    ambientHubLayerRef.current = L.layerGroup().addTo(map)
     routesLayerRef.current = L.layerGroup().addTo(map)
     checkpointsLayerRef.current = L.layerGroup().addTo(map)
     endpointsLayerRef.current = L.layerGroup().addTo(map)
@@ -577,12 +1037,21 @@ export default function RouteMap({
 
     return () => {
       if (resizeObserver) resizeObserver.disconnect()
+      if (routeRevealRafRef.current) {
+        cancelAnimationFrame(routeRevealRafRef.current)
+        routeRevealRafRef.current = null
+      }
+      if (idleAtmosphereRef.current) {
+        idleAtmosphereRef.current.remove()
+        idleAtmosphereRef.current = null
+      }
       if (heatLayerRef.current) {
         heatLayerRef.current.remove()
         heatLayerRef.current = null
       }
       map.remove()
       mapRef.current = null
+      ambientHubLayerRef.current = null
       routesLayerRef.current = null
       checkpointsLayerRef.current = null
       endpointsLayerRef.current = null
@@ -590,6 +1059,109 @@ export default function RouteMap({
       hoverLayerRef.current = null
     }
   }, [])
+
+  // Global ambient atmosphere, target-locked Doppler scan, and live Origin/Destination preview
+  useEffect(() => {
+    const map = mapRef.current
+    const ambient = idleAtmosphereRef.current
+    const previewLayer = ambientHubLayerRef.current
+    if (!map || !ambient || !previewLayer) return
+
+    previewLayer.clearLayers()
+
+    const activeOrigin = isLoading ? pendingCorridor?.originCoords || previewOrigin : previewOrigin
+    const activeDest = isLoading ? pendingCorridor?.destCoords || previewDestination : previewDestination
+
+    if (isLoading) {
+      const scanTarget =
+        activeOrigin || activeDest ? { origin: activeOrigin, destination: activeDest } : null
+      ambient.setState('loading', darkMap, scanTarget)
+
+      if (activeOrigin && activeDest) {
+        const bounds = L.latLngBounds([
+          [activeOrigin.lat, activeOrigin.lon],
+          [activeDest.lat, activeDest.lon],
+        ])
+        map.flyToBounds(bounds, {
+          ...getFitBoundsOptions(),
+          duration: prefersReducedMotion() ? 0 : 0.75,
+          easeLinearity: 0.25,
+        })
+      } else if (activeOrigin || activeDest) {
+        const pt = activeOrigin || activeDest
+        map.flyTo([pt.lat, pt.lon], Math.max(map.getZoom(), 5.5), {
+          duration: prefersReducedMotion() ? 0 : 0.75,
+        })
+      }
+    } else if (analysis?.routes?.length) {
+      ambient.setState('off', darkMap)
+      return
+    } else {
+      ambient.setState('idle', darkMap)
+    }
+
+    // Draw pulsing dispatch beacons (and dashed geodesic preview line) when picking locations before analysis
+    if (activeOrigin) {
+      L.marker([activeOrigin.lat, activeOrigin.lon], {
+        pane: 'endpointsPane',
+        icon: buildDispatchEndpointIcon({
+          kind: 'origin',
+          displayName: activeOrigin.display_name,
+          darkMap,
+          isPreview: true,
+        }),
+      })
+        .bindTooltip(`Departure: ${activeOrigin.display_name}`, { direction: 'top' })
+        .addTo(previewLayer)
+    }
+
+    if (activeDest) {
+      L.marker([activeDest.lat, activeDest.lon], {
+        pane: 'endpointsPane',
+        icon: buildDispatchEndpointIcon({
+          kind: 'destination',
+          displayName: activeDest.display_name,
+          darkMap,
+          isPreview: true,
+        }),
+      })
+        .bindTooltip(`Arrival: ${activeDest.display_name}`, { direction: 'top' })
+        .addTo(previewLayer)
+    }
+
+    if (!isLoading && !analysis?.routes?.length) {
+      if (activeOrigin && activeDest) {
+        L.polyline(
+          [
+            [activeOrigin.lat, activeOrigin.lon],
+            [activeDest.lat, activeDest.lon],
+          ],
+          {
+            pane: 'routesPane',
+            color: darkMap ? '#38BDF8' : '#0284C7',
+            weight: 2,
+            opacity: 0.55,
+            dashArray: '6 6',
+          },
+        ).addTo(previewLayer)
+
+        const bounds = L.latLngBounds([
+          [activeOrigin.lat, activeOrigin.lon],
+          [activeDest.lat, activeDest.lon],
+        ])
+        map.flyToBounds(bounds, {
+          ...getFitBoundsOptions(),
+          duration: prefersReducedMotion() ? 0 : 0.75,
+          easeLinearity: 0.25,
+        })
+      } else if (activeOrigin || activeDest) {
+        const pt = activeOrigin || activeDest
+        map.flyTo([pt.lat, pt.lon], Math.max(map.getZoom(), 5.5), {
+          duration: prefersReducedMotion() ? 0 : 0.75,
+        })
+      }
+    }
+  }, [analysis, isLoading, pendingCorridor, previewOrigin, previewDestination, darkMap])
 
   // Render routes, checkpoints, and A/B pins
   useEffect(() => {
@@ -599,6 +1171,11 @@ export default function RouteMap({
     const endpointsLayer = endpointsLayerRef.current
     if (!map || !routesLayer || !checkpointsLayer || !endpointsLayer) return
 
+    if (routeRevealRafRef.current) {
+      cancelAnimationFrame(routeRevealRafRef.current)
+      routeRevealRafRef.current = null
+    }
+
     routesLayer.clearLayers()
     checkpointsLayer.clearLayers()
     endpointsLayer.clearLayers()
@@ -607,18 +1184,25 @@ export default function RouteMap({
 
     if (!analysis?.routes?.length) return
 
+    const revealKey = `${analysis.generated_at_utc || ''}:${selectedRoute?.route_id || ''}:${analysis.routes.length}`
+    const shouldAnimateReveal =
+      !prefersReducedMotion() && lastRevealedKeyRef.current !== revealKey
+    lastRevealedKeyRef.current = revealKey
+
     const allBounds = []
     let selectedBounds = null
+    let selectedCoords = null
+    let selectedRiskSegments = []
+    let selectedGlowLine = null
+    let selectedUnderLine = null
+    let selectedTraceLine = null
+    let selectedBaseColor = '#22D3EE'
 
-    // Assign stable alternative indices (0 -> silver, 1+ -> violet)
-    const altIndexById = new Map()
-    let altCounter = 0
-    for (const r of analysis.routes) {
-      if (!r.is_recommended) {
-        altIndexById.set(r.route_id, altCounter)
-        altCounter += 1
-      }
-    }
+    // Assign stable per-corridor color indices (0 -> Cyan, 1 -> Silver, 2 -> Magenta-Orchid)
+    const routeIndexById = new Map()
+    analysis.routes.forEach((r, idx) => {
+      routeIndexById.set(r.route_id, idx)
+    })
 
     const ordered = [...analysis.routes].sort((a, b) => {
       const aSel = a.route_id === selectedRoute?.route_id ? 1 : 0
@@ -630,6 +1214,8 @@ export default function RouteMap({
       const coords = (route.geometry?.coordinates || []).map(([lon, lat]) => [lat, lon])
       if (coords.length < 2) continue
 
+      const routeIdx = routeIndexById.get(route.route_id) ?? 0
+      const styleMeta = getRouteStyleMeta(routeIdx, darkMap)
       const isSelected = route.route_id === selectedRoute?.route_id
       for (const pt of coords) allBounds.push(pt)
       if (isSelected) {
@@ -640,7 +1226,7 @@ export default function RouteMap({
         if (route.is_recommended) {
           L.polyline(coords, {
             pane: 'routesPane',
-            color: darkMap ? '#22D3EE' : '#0284C7',
+            color: styleMeta.glow,
             weight: 6.5,
             opacity: 0.08,
           }).addTo(routesLayer)
@@ -654,7 +1240,7 @@ export default function RouteMap({
 
           const recLine = L.polyline(coords, {
             pane: 'routesPane',
-            color: darkMap ? '#22D3EE' : '#0284C7',
+            color: styleMeta.line,
             weight: 3.5,
             opacity: 0.92,
           })
@@ -665,28 +1251,18 @@ export default function RouteMap({
           )
           recLine.addTo(routesLayer)
         } else {
-          const altIdx = altIndexById.get(route.route_id) ?? 0
-          const altColor =
-            altIdx === 0
-              ? darkMap
-                ? '#CBD5E1'
-                : '#475569'
-              : darkMap
-                ? '#A78BFA'
-                : '#7C3AED'
-
           L.polyline(coords, {
             pane: 'routesPane',
             color: darkMap ? '#080f1c' : '#F8FAFC',
             weight: 5,
-            opacity: darkMap ? 0.58 : 0.72,
+            opacity: darkMap ? 0.65 : 0.76,
           }).addTo(routesLayer)
 
           const line = L.polyline(coords, {
             pane: 'routesPane',
-            color: altColor,
-            weight: 3,
-            opacity: 0.9,
+            color: styleMeta.line,
+            weight: 3.2,
+            opacity: 0.92,
             dashArray: '7 6',
           })
           line.on('click', () => onSelectRoute(route.route_id))
@@ -699,33 +1275,10 @@ export default function RouteMap({
 
         const midPt = coords[Math.floor(coords.length * 0.5)]
         const shortName = route.name.split('(')[0].trim()
-        const altIdx = altIndexById.get(route.route_id) ?? 0
         const pillBg = darkMap ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'
-        const pillBorder = route.is_recommended
-          ? darkMap
-            ? 'rgba(34,211,238,0.8)'
-            : 'rgba(2,132,199,0.8)'
-          : altIdx === 0
-            ? darkMap
-              ? 'rgba(203,213,225,0.45)'
-              : 'rgba(71,85,105,0.45)'
-            : darkMap
-              ? 'rgba(167,139,250,0.55)'
-              : 'rgba(124,58,237,0.5)'
-        const pillText = route.is_recommended
-          ? darkMap
-            ? '#A5F3FC'
-            : '#0369A1'
-          : altIdx === 0
-            ? darkMap
-              ? '#E2E8F0'
-              : '#1E293B'
-            : darkMap
-              ? '#DDD6FE'
-              : '#6D28D9'
         const pillIcon = L.divIcon({
           className: 'spotter-alt-route-pill',
-          html: `<div style="white-space:nowrap;padding:2px 8px;border-radius:9999px;background:${pillBg};color:${pillText};border:1px solid ${pillBorder};font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;box-shadow:0 4px 12px rgba(2,6,23,0.28);cursor:pointer;">${escapeHtml(shortName)} · ${escapeHtml(formatDuration(route.total_seconds))}</div>`,
+          html: `<div style="white-space:nowrap;padding:2px 8px;border-radius:9999px;background:${pillBg};color:${styleMeta.pillText};border:1px solid ${styleMeta.pillBorder};font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;box-shadow:0 4px 12px rgba(2,6,23,0.28);cursor:pointer;">${escapeHtml(shortName)} · ${escapeHtml(formatDuration(route.total_seconds))}</div>`,
           iconSize: [0, 0],
         })
         L.marker(midPt, { pane: 'endpointsPane', icon: pillIcon })
@@ -733,31 +1286,37 @@ export default function RouteMap({
           .addTo(routesLayer)
       } else {
         const isRec = route.is_recommended
-        const baseColor = isRec
-          ? darkMap
-            ? '#22D3EE'
-            : '#0284C7'
-          : darkMap
-            ? '#67E8F9'
-            : '#0EA5E9'
+        const baseColor = styleMeta.line
 
-        L.polyline(coords, {
+        selectedCoords = coords
+        selectedBaseColor = baseColor
+        selectedRiskSegments = buildRiskColoredSegments(coords, route.checkpoints)
+
+        const initialCoords = shouldAnimateReveal ? coords.slice(0, 2) : coords
+
+        selectedGlowLine = L.polyline(initialCoords, {
           pane: 'routesPane',
-          color: darkMap ? '#38BDF8' : '#0284C7',
-          weight: isRec ? 8 : 7.5,
-          opacity: isRec ? 0.11 : 0.09,
+          color: styleMeta.glow,
+          weight: isRec ? 8.5 : 8,
+          opacity: isRec ? 0.12 : 0.11,
         }).addTo(routesLayer)
 
-        L.polyline(coords, {
+        selectedUnderLine = L.polyline(initialCoords, {
           pane: 'routesPane',
           color: darkMap ? '#080f1c' : '#0F172A',
-          weight: 6.5,
-          opacity: 0.88,
+          weight: 6.8,
+          opacity: 0.9,
         }).addTo(routesLayer)
 
-        const riskSegments = buildRiskColoredSegments(coords, route.checkpoints)
-        if (riskSegments.length > 0) {
-          for (const seg of riskSegments) {
+        if (shouldAnimateReveal) {
+          selectedTraceLine = L.polyline(initialCoords, {
+            pane: 'routesPane',
+            color: baseColor,
+            weight: 4,
+            opacity: 0.98,
+          }).addTo(routesLayer)
+        } else if (selectedRiskSegments.length > 0) {
+          for (const seg of selectedRiskSegments) {
             const segColor = seg.isLow ? baseColor : seg.color
             L.polyline(seg.coords, {
               pane: 'routesPane',
@@ -777,16 +1336,34 @@ export default function RouteMap({
       }
     }
 
-    if (selectedRoute?.checkpoints?.length) {
+    const addSelectedCheckpoints = () => {
+      if (!selectedRoute?.checkpoints?.length) return
       for (const cp of selectedRoute.checkpoints) {
         const meta = RISK_META[cp.risk_level] || RISK_META.Unavailable
+        if (cp.risk_level === 'Severe' || cp.risk_level === 'No Travel') {
+          const pulseIcon = L.divIcon({
+            className: 'spotter-hazard-beacon',
+            html: `<div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;"><span class="spotter-hazard-ring" style="width:14px;height:14px;border-radius:9999px;border:2px solid ${meta.color};background:${meta.color}28;"></span></div>`,
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+          })
+          L.marker([cp.lat, cp.lon], {
+            pane: 'checkpointsPane',
+            icon: pulseIcon,
+            interactive: false,
+          }).addTo(checkpointsLayer)
+        }
+
+        const isEndpoint = cp.is_origin || cp.is_destination
+        const isLow = cp.risk_level === 'Low'
         const marker = L.circleMarker([cp.lat, cp.lon], {
           pane: 'checkpointsPane',
-          radius: cp.is_origin || cp.is_destination ? 6.5 : 5,
-          color: '#080f1c',
-          weight: 2,
+          radius: isEndpoint ? 3 : isLow ? 3.8 : 5.6,
+          color: darkMap ? '#F8FAFC' : '#0F172A',
+          weight: isEndpoint ? 0 : isLow ? 1.6 : 2,
+          opacity: isEndpoint ? 0 : 0.95,
           fillColor: meta.color,
-          fillOpacity: 1,
+          fillOpacity: isEndpoint ? 0 : 1,
         })
         marker.bindTooltip(buildCheckpointTooltipText(cp), { direction: 'top', offset: [0, -6] })
         marker.bindPopup(buildCheckpointPopupHtml(cp, selectedRoute.name), {
@@ -797,33 +1374,67 @@ export default function RouteMap({
       }
     }
 
+    if (shouldAnimateReveal && selectedCoords && selectedTraceLine) {
+      const startTs = performance.now()
+      const durationMs = 540
+      const stepReveal = (now) => {
+        routeRevealRafRef.current = null
+        const p = Math.min(1, (now - startTs) / durationMs)
+        const eased = 1 - Math.pow(1 - p, 3)
+        const count = Math.max(2, Math.round(eased * selectedCoords.length))
+        const slice = selectedCoords.slice(0, count)
+        selectedGlowLine?.setLatLngs(slice)
+        selectedUnderLine?.setLatLngs(slice)
+        selectedTraceLine?.setLatLngs(slice)
+
+        if (p < 1) {
+          routeRevealRafRef.current = requestAnimationFrame(stepReveal)
+        } else {
+          if (selectedRiskSegments.length > 0 && selectedTraceLine) {
+            routesLayer.removeLayer(selectedTraceLine)
+            for (const seg of selectedRiskSegments) {
+              const segColor = seg.isLow ? selectedBaseColor : seg.color
+              L.polyline(seg.coords, {
+                pane: 'routesPane',
+                color: segColor,
+                weight: 4,
+                opacity: 0.98,
+              }).addTo(routesLayer)
+            }
+          }
+          addSelectedCheckpoints()
+        }
+      }
+      routeRevealRafRef.current = requestAnimationFrame(stepReveal)
+    } else {
+      addSelectedCheckpoints()
+    }
+
     if (analysis.origin) {
-      const oIcon = L.divIcon({
-        className: 'spotter-endpoint-pin',
-        html: '<div style="width:26px;height:26px;border-radius:9999px;background:#10B981;color:#080f1c;font-family:\'JetBrains Mono\',monospace;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #F8FAFC;box-shadow:0 0 12px rgba(16,185,129,0.55),0 3px 10px rgba(0,0,0,0.65);">A</div>',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-      })
       L.marker([analysis.origin.lat, analysis.origin.lon], {
         pane: 'endpointsPane',
-        icon: oIcon,
+        icon: buildDispatchEndpointIcon({
+          kind: 'origin',
+          displayName: analysis.origin.display_name,
+          darkMap,
+          isPreview: false,
+        }),
       })
-        .bindTooltip(`Origin: ${analysis.origin.display_name}`, { direction: 'top' })
+        .bindTooltip(`Departure: ${analysis.origin.display_name}`, { direction: 'top' })
         .addTo(endpointsLayer)
     }
 
     if (analysis.destination) {
-      const dIcon = L.divIcon({
-        className: 'spotter-endpoint-pin',
-        html: '<div style="width:26px;height:26px;border-radius:9999px;background:#F97316;color:#F8FAFC;font-family:\'JetBrains Mono\',monospace;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #F8FAFC;box-shadow:0 0 12px rgba(249,115,22,0.5),0 3px 10px rgba(0,0,0,0.65);">B</div>',
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
-      })
       L.marker([analysis.destination.lat, analysis.destination.lon], {
         pane: 'endpointsPane',
-        icon: dIcon,
+        icon: buildDispatchEndpointIcon({
+          kind: 'destination',
+          displayName: analysis.destination.display_name,
+          darkMap,
+          isPreview: false,
+        }),
       })
-        .bindTooltip(`Destination: ${analysis.destination.display_name}`, { direction: 'top' })
+        .bindTooltip(`Arrival: ${analysis.destination.display_name}`, { direction: 'top' })
         .addTo(endpointsLayer)
     }
 
@@ -831,16 +1442,28 @@ export default function RouteMap({
       const bounds = L.latLngBounds(allBounds)
       allBoundsRef.current = bounds
       const opts = getFitBoundsOptions()
+      const flyDur = prefersReducedMotion() ? 0 : 0.85
       if (lastFittedAnalysisRef.current !== analysis) {
         lastFittedAnalysisRef.current = analysis
         lastFittedRouteIdRef.current = selectedRoute?.route_id || null
-        map.fitBounds(bounds, opts)
+        map.flyToBounds(bounds, { ...opts, duration: flyDur, easeLinearity: 0.25 })
       } else if (
         selectedRoute?.route_id &&
         lastFittedRouteIdRef.current !== selectedRoute.route_id
       ) {
         lastFittedRouteIdRef.current = selectedRoute.route_id
-        map.fitBounds(selectedBounds || bounds, opts)
+        map.flyToBounds(selectedBounds || bounds, {
+          ...opts,
+          duration: prefersReducedMotion() ? 0 : 0.7,
+          easeLinearity: 0.25,
+        })
+      }
+    }
+
+    return () => {
+      if (routeRevealRafRef.current) {
+        cancelAnimationFrame(routeRevealRafRef.current)
+        routeRevealRafRef.current = null
       }
     }
   }, [analysis, selectedRoute, onSelectRoute, darkMap])
@@ -858,13 +1481,21 @@ export default function RouteMap({
     const riskColor = (RISK_META[pos.riskLevel] || RISK_META.Low).color
     const cabColor = pos.arrived ? '#10B981' : '#FACC15'
     const rot = pos.bearingDeg.toFixed(1)
+    const isHazardousRig =
+      !pos.arrived &&
+      (pos.riskLevel === 'High' || pos.riskLevel === 'Severe' || pos.riskLevel === 'No Travel')
 
     const truckIcon = L.divIcon({
       className: 'spotter-truck-eta-pin',
       html: `<div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
+        ${
+          isHazardousRig
+            ? `<div class="spotter-hazard-ring" style="position:absolute;inset:4px;border-radius:9999px;border:2px solid ${riskColor};background:${riskColor}22;"></div>`
+            : ''
+        }
         <div style="position:absolute;inset:4px;border-radius:9999px;background:rgba(8,15,28,0.94);border:2px solid #F8FAFC;box-shadow:0 0 0 3px ${riskColor}66,0 6px 16px rgba(2,6,23,0.9);"></div>
         <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 32 32" style="position:relative;transform:rotate(${rot}deg);filter:drop-shadow(0 1px 3px rgba(0,0,0,0.9));">
-          ${darkMap && !pos.arrived ? '<polygon points="12,5 20,5 25,-1 7,-1" fill="#FEF08A" fill-opacity="0.34"/>' : ''}
+          ${!pos.arrived ? `<polygon points="12,5 20,5 25,-2 7,-2" fill="#FEF08A" fill-opacity="${darkMap ? '0.38' : '0.24'}"/>` : ''}
           <rect x="11.5" y="13" width="9" height="14.5" rx="2" fill="#F8FAFC" stroke="#080f1c" stroke-width="1.3"/>
           <line x1="16" y1="14.5" x2="16" y2="26" stroke="#CBD5E1" stroke-width="1"/>
           <rect x="12" y="5" width="8" height="7" rx="2.2" fill="${cabColor}" stroke="#080f1c" stroke-width="1.3"/>
@@ -874,7 +1505,7 @@ export default function RouteMap({
         </svg>
       </div>`,
       iconSize: [44, 44],
-      iconAnchor: pos.arrived ? [-4, 22] : [22, 22],
+      iconAnchor: pos.arrived ? [-4, 22] : pos.progressPct === 0 ? [22, -6] : [22, 22],
     })
 
     const windLabel = pos.windMph != null ? ` · ${Math.round(pos.windMph)} mph wind` : ''
@@ -940,7 +1571,8 @@ export default function RouteMap({
 
     const heatmapPane = map.getPane('heatmapPane')
     if (heatmapPane) {
-      heatmapPane.style.opacity = darkMap ? '0.58' : '0.52'
+      heatmapPane.style.opacity =
+        layerMode === 'risk' ? (darkMap ? '0.46' : '0.42') : darkMap ? '0.58' : '0.52'
     }
 
     if (!heatLayerRef.current) {
@@ -1037,6 +1669,52 @@ export default function RouteMap({
           </button>
         </div>
       </div>
+
+      {/* Bottom-Center Ambient Radar / Corridor Telemetry Scan Status */}
+      {isLoading ? (
+        <div className="pointer-events-none fixed bottom-3 left-1/2 z-[900] w-[min(450px,calc(100vw-24px))] -translate-x-1/2">
+          <div className="glass-panel-dark pointer-events-auto overflow-hidden rounded-2xl px-4 py-2.5">
+            <div className="flex items-center gap-2.5">
+              <Radio className="h-4 w-4 shrink-0 animate-pulse text-[var(--accent-primary)]" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                  {pendingCorridor
+                    ? `Scanning ${pendingCorridor.originLabel.split(',')[0]} → ${pendingCorridor.destLabel.split(',')[0]}`
+                    : 'Scanning Truck Corridors'}
+                </div>
+                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                  {slowLoadingHint
+                    ? 'Open-Meteo busy — switching to MET Norway corridor fallback…'
+                    : 'Fetching OSRM highways & 48h Open-Meteo telemetry…'}
+                </div>
+              </div>
+              {onCancelAnalyze && (
+                <button
+                  type="button"
+                  onClick={onCancelAnalyze}
+                  aria-label="Cancel route analysis"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--glass-border)] bg-[var(--hud-pill-bg)] px-2 py-1 font-mono text-[10px] font-semibold text-[var(--text-secondary)] transition hover:border-red-400/60 hover:text-red-300"
+                >
+                  <X className="h-3 w-3" />
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--hud-pill-bg)]">
+              <div className="spotter-scan-bar h-full w-2/5 rounded-full bg-gradient-to-r from-transparent via-[var(--accent-primary)] to-transparent" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        !analysis?.routes?.length && (
+          <div className="pointer-events-none fixed bottom-3 left-1/2 z-[900] hidden -translate-x-1/2 sm:block">
+            <div className="glass-panel flex items-center gap-2 rounded-full px-3.5 py-1.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              <Wind className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+              <span>AMBIENT JET-STREAM · STANDBY VISUAL</span>
+            </div>
+          </div>
+        )
+      )}
     </div>
   )
 }

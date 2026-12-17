@@ -62,22 +62,22 @@ export function getWeatherLayers(theme = 'dark') {
       emptyLabel: 'Forecast telemetry unavailable at this hour',
       stops: isLight
         ? [
-            [0.15, [5, 150, 105]], // #059669
+            [0.15, [14, 116, 144]], // #0E7490 calm deep teal so green Low checkpoints pop clearly
             [0.42, [217, 119, 6]], // #D97706
             [0.68, [234, 88, 12]], // #EA580C
             [0.9, [220, 38, 38]], // #DC2626
             [1.0, [147, 51, 234]], // #9333EA
           ]
         : [
-            [0.15, [16, 185, 129]], // #10B981
+            [0.15, [13, 148, 136]], // #0D9488 muted teal backdrop so Low checkpoints stay crisp
             [0.42, [251, 191, 36]], // #FBBF24
             [0.68, [249, 115, 22]], // #F97316
             [0.9, [239, 68, 68]], // #EF4444
             [1.0, [192, 132, 252]], // #C084FC
           ],
       gradientCss: isLight
-        ? 'linear-gradient(90deg, #059669 0%, #D97706 32%, #EA580C 62%, #DC2626 88%, #9333EA 100%)'
-        : 'linear-gradient(90deg, #10B981 0%, #FBBF24 32%, #F97316 62%, #EF4444 88%, #C084FC 100%)',
+        ? 'linear-gradient(90deg, #0E7490 0%, #D97706 32%, #EA580C 62%, #DC2626 88%, #9333EA 100%)'
+        : 'linear-gradient(90deg, #0D9488 0%, #FBBF24 32%, #F97316 62%, #EF4444 88%, #C084FC 100%)',
       ticks: ['Low', 'Mod', 'High', 'Sev', 'No Trv'],
       ranges: [
         { label: 'Low', range: 'Below caution limits', color: isLight ? '#059669' : '#10B981' },
@@ -244,4 +244,70 @@ export function localDateTimeInputToIso(localStr) {
   const dt = new Date(localStr)
   if (Number.isNaN(dt.getTime())) return ''
   return dt.toISOString()
+}
+
+/**
+ * Distinct per-corridor color identity so Route A, Route B, and Route C each keep
+ * an unmistakable color on the map, legend, and route comparison cards.
+ */
+export function getRouteStyleMeta(index = 0, darkMap = true) {
+  const idx = Math.max(0, Number(index) || 0)
+  if (idx === 0) {
+    return darkMap
+      ? {
+          line: '#22D3EE',
+          glow: '#38BDF8',
+          pillText: '#A5F3FC',
+          pillBorder: 'rgba(34,211,238,0.85)',
+        }
+      : {
+          line: '#0284C7',
+          glow: '#0284C7',
+          pillText: '#0369A1',
+          pillBorder: 'rgba(2,132,199,0.85)',
+        }
+  }
+  if (idx === 1) {
+    return darkMap
+      ? {
+          line: '#E2E8F0',
+          glow: '#CBD5E1',
+          pillText: '#F1F5F9',
+          pillBorder: 'rgba(226,232,240,0.65)',
+        }
+      : {
+          line: '#334155',
+          glow: '#475569',
+          pillText: '#1E293B',
+          pillBorder: 'rgba(51,65,85,0.65)',
+        }
+  }
+  if (idx === 2) {
+    return darkMap
+      ? {
+          line: '#E879F9',
+          glow: '#D946EF',
+          pillText: '#F5D0FE',
+          pillBorder: 'rgba(232,121,249,0.8)',
+        }
+      : {
+          line: '#A21CAF',
+          glow: '#C026D3',
+          pillText: '#86198F',
+          pillBorder: 'rgba(162,28,175,0.75)',
+        }
+  }
+  return darkMap
+    ? {
+        line: '#FACC15',
+        glow: '#EAB308',
+        pillText: '#FEF08A',
+        pillBorder: 'rgba(250,204,21,0.75)',
+      }
+    : {
+        line: '#B45309',
+        glow: '#D97706',
+        pillText: '#92400E',
+        pillBorder: 'rgba(180,83,9,0.75)',
+      }
 }

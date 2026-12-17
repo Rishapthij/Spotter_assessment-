@@ -7,6 +7,7 @@
 }
 
 :root {
+  color-scheme: dark;
   --surface-base: #080f1c;
   --glass-bg: rgba(15, 23, 42, 0.66);
   --glass-bg-fallback: rgba(15, 23, 42, 0.9);
@@ -33,6 +34,7 @@
 }
 
 .theme-light {
+  color-scheme: light;
   --surface-base: #e2e8f0;
   --glass-bg: rgba(255, 255, 255, 0.78);
   --glass-bg-fallback: rgba(255, 255, 255, 0.95);
@@ -286,4 +288,84 @@
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: var(--accent-primary);
+}
+
+/* Spotter atmospheric animations (GPU-only transform/opacity) */
+@keyframes spotter-pulse-ring {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+@keyframes spotter-hazard-ring {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  75% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+@keyframes spotter-endpoint-drop {
+  0% {
+    transform: translateY(-10px) scale(0.75);
+    opacity: 0;
+  }
+  70% {
+    transform: translateY(2px) scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes spotter-scan-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.spotter-hub-ring {
+  animation: spotter-pulse-ring 2.6s cubic-bezier(0.2, 0.7, 0.4, 1) infinite;
+}
+
+.spotter-hazard-ring {
+  animation: spotter-hazard-ring 2s cubic-bezier(0.15, 0.75, 0.35, 1) infinite;
+}
+
+.spotter-endpoint-drop {
+  animation: spotter-endpoint-drop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.spotter-scan-bar {
+  animation: spotter-scan-shimmer 1.35s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spotter-hub-ring,
+  .spotter-hazard-ring,
+  .spotter-endpoint-drop,
+  .spotter-scan-bar {
+    animation: none !important;
+  }
 }
